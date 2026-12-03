@@ -1,0 +1,26 @@
+{
+  "status": 0,
+  "data": {
+    "total": 2,
+    "list": [
+      {
+        "machineId": "m-3",
+        "regionName": "北京B区",
+        "gpuNum": 8,
+        "gpuUsed": 2,
+        "status": 1,
+        "isOnline": true,
+        "skuList": [
+          {"skuName": "payg", "status": 1, "enable": 1, "price": 3.2}
+        ],
+        "baseInfo": {
+          "gpuName": "A100-80G",
+          "gpuMemory": "80GB",
+          "memoryTotal": "549755813888",
+          "gpuToolkitVersion": "12.4",
+          "vmType": "docker"
+        }
+      }
+    ]
+  }
+}

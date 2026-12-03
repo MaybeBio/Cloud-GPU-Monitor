@@ -1,0 +1,44 @@
+{
+  "status": 0,
+  "data": {
+    "total": 2,
+    "list": [
+      {
+        "machineId": "m-1",
+        "regionName": "北京A区",
+        "gpuNum": 4,
+        "gpuUsed": 1,
+        "status": 1,
+        "isOnline": true,
+        "skuList": [
+          {"skuName": "payg", "status": 1, "enable": 1, "price": 2.5}
+        ],
+        "baseInfo": {
+          "gpuName": "4090-48G",
+          "gpuMemory": "48GB",
+          "memoryTotal": "257698037760",
+          "gpuToolkitVersion": "12.4",
+          "vmType": "docker"
+        }
+      },
+      {
+        "machineId": "m-2",
+        "regionName": "北京A区",
+        "gpuNum": 2,
+        "gpuUsed": 2,
+        "status": 1,
+        "isOnline": true,
+        "skuList": [
+          {"skuName": "payg", "status": 1, "enable": 1, "price": 3.0}
+        ],
+        "baseInfo": {
+          "gpuName": "4090-24G",
+          "gpuMemory": "24GB",
+          "memoryTotal": "128849018880",
+          "gpuToolkitVersion": "12.4",
+          "vmType": "docker"
+        }
+      }
+    ]
+  }
+}

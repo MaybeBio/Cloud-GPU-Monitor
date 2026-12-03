@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Optional, Sequence
 
 from cloudgpu.adapters.autodl import AutoDLAdapter
+from cloudgpu.adapters.gpushare import GpuShareAdapter
 from cloudgpu.adapters.mornai import MornAIAdapter
 from cloudgpu.errors import (
     AdapterError,
@@ -196,6 +197,47 @@ def build_parser() -> argparse.ArgumentParser:
     )
     autodl_machines.add_argument("--json", action="store_true")
     autodl_machines.add_argument("--token-file", default=None)
+
+    gpushare = subparsers.add_parser(
+        "gpushare", help="恒源云只读查询"
+    )
+    gpushare_sub = gpushare.add_subparsers(
+        dest="gpushare_command",
+        required=True,
+    )
+
+    gpushare_machines = gpushare_sub.add_parser(
+        "machines", help="机器明细"
+    )
+    gpushare_machines.add_argument("--gpu", default=None)
+    gpushare_machines.add_argument("--region", default=None)
+    gpushare_machines.add_argument(
+        "--min-free", type=int, default=1, metavar="N"
+    )
+    gpushare_machines.add_argument(
+        "--max-price", type=float, default=None, metavar="N"
+    )
+    gpushare_machines.add_argument(
+        "--min-vram", type=float, default=None, metavar="N"
+    )
+    gpushare_machines.add_argument(
+        "--min-ram", type=float, default=None, metavar="N"
+    )
+    gpushare_machines.add_argument("--min-cuda", default=None)
+    gpushare_machines.add_argument("--json", action="store_true")
+    gpushare_machines.add_argument("--token-file", default=None)
+
+    gpushare_models = gpushare_sub.add_parser(
+        "models", help="型号目录"
+    )
+    gpushare_models.add_argument("--json", action="store_true")
+    gpushare_models.add_argument("--token-file", default=None)
+
+    gpushare_regions = gpushare_sub.add_parser(
+        "regions", help="地区目录"
+    )
+    gpushare_regions.add_argument("--json", action="store_true")
+    gpushare_regions.add_argument("--token-file", default=None)
     return parser
 
 
@@ -225,6 +267,8 @@ def main(
         )
     if args.command == "autodl":
         return _run_autodl(args, adapter=adapter, env=env)
+    if args.command == "gpushare":
+        return _run_gpushare(args, adapter=adapter, env=env)
     return 2
 
 
@@ -615,6 +659,163 @@ def _run_autodl(args, *, adapter=None, env=None) -> int:
         print(f"错误: {exc}", file=sys.stderr)
         return 2
     return 0
+
+
+def _run_gpushare(args, *, adapter=None, env=None) -> int:
+    resolved_env = os.environ if env is None else env
+    token_file = (
+        Path(args.token_file).expanduser()
+        if getattr(args, "token_file", None)
+        else None
+    )
+    active = adapter or GpuShareAdapter(
+        token_file=token_file,
+        env=resolved_env,
+    )
+    command = args.gpushare_command
+
+    try:
+        if hasattr(active, "require_token"):
+            active.require_token()
+
+        if command == "machines":
+            if args.min_free < 0:
+                print(
+                    "错误: --min-free 不能为负数",
+                    file=sys.stderr,
+                )
+                return 2
+            for name, value in (
+                ("max-price", args.max_price),
+                ("min-vram", args.min_vram),
+                ("min-ram", args.min_ram),
+            ):
+                if value is not None and value < 0:
+                    print(
+                        f"错误: --{name} 不能为负数",
+                        file=sys.stderr,
+                    )
+                    return 2
+            offers = active.list_machines(
+                gpu_model=args.gpu,
+                region=args.region,
+                min_free=args.min_free,
+                max_price=args.max_price,
+                min_vram_gb=args.min_vram,
+                min_ram_gb=args.min_ram,
+                min_cuda=args.min_cuda,
+            )
+            if args.json:
+                print(
+                    json.dumps(
+                        {
+                            "platform": "gpushare",
+                            "kind": "machine",
+                            "offers": [
+                                offer.to_dict() for offer in offers
+                            ],
+                        },
+                        ensure_ascii=False,
+                    )
+                )
+            else:
+                _print_gpushare_machines(offers)
+        elif command == "models":
+            models = active.list_models()
+            if args.json:
+                print(
+                    json.dumps(
+                        {
+                            "platform": "gpushare",
+                            "models": models,
+                        },
+                        ensure_ascii=False,
+                    )
+                )
+            else:
+                _print_gpushare_models(models)
+        elif command == "regions":
+            regions = active.list_regions()
+            if args.json:
+                print(
+                    json.dumps(
+                        {
+                            "platform": "gpushare",
+                            "regions": regions,
+                        },
+                        ensure_ascii=False,
+                    )
+                )
+            else:
+                _print_gpushare_regions(regions)
+        else:
+            return 2
+    except AuthRequiredError as exc:
+        print(f"错误: {exc}", file=sys.stderr)
+        return 2
+    except AuthFailedError as exc:
+        print(f"错误: {exc}", file=sys.stderr)
+        return 3
+    except AdapterError as exc:
+        print(f"错误: {exc}", file=sys.stderr)
+        return 3
+    except ValueError as exc:
+        print(f"错误: {exc}", file=sys.stderr)
+        return 2
+    return 0
+
+
+def _print_gpushare_machines(offers) -> None:
+    print(
+        f"{'MACHINE':<14} {'GPU':<14} {'REGION':<10} "
+        f"{'FREE/TOTAL':>10} {'PRICE':>8} {'VRAM':>6} "
+        f"{'RAM/GPU':>8} {'CUDA':<8}"
+    )
+    print(
+        f"{'-' * 14} {'-' * 14} {'-' * 10} {'-' * 10} "
+        f"{'-' * 8} {'-' * 6} {'-' * 8} {'-' * 8}"
+    )
+    for offer in offers:
+        extra = offer.extra or {}
+        price = (
+            f"¥{offer.price_per_hour:.2f}"
+            if offer.price_per_hour is not None
+            else "-"
+        )
+        total = offer.total if offer.total is not None else "?"
+        vram = (
+            f"{offer.gpu_memory_gb}G"
+            if offer.gpu_memory_gb is not None
+            else "-"
+        )
+        ram = extra.get("ram_per_gpu_gb")
+        ram_text = f"{ram}G" if ram is not None else "-"
+        cuda = extra.get("gpu_toolkit_version") or "-"
+        print(
+            f"{(offer.machine_id or '-'):<14} {offer.gpu_model:<14} "
+            f"{(offer.region or '-'):<10} "
+            f"{f'{offer.free}/{total}':>10} {price:>8} "
+            f"{vram:>6} {ram_text:>8} {cuda:<8}"
+        )
+
+
+def _print_gpushare_models(models) -> None:
+    print(f"{'MODEL':<20} {'COUNT':>6} {'MIN_PRICE':>10}")
+    print(f"{'-' * 20} {'-' * 6} {'-' * 10}")
+    for item in models:
+        price = (
+            f"¥{item['min_price']:.2f}"
+            if item.get("min_price") is not None
+            else "-"
+        )
+        print(f"{item['name']:<20} {item['count']:>6} {price:>10}")
+
+
+def _print_gpushare_regions(regions) -> None:
+    print(f"{'REGION':<16} {'COUNT':>6}")
+    print(f"{'-' * 16} {'-' * 6}")
+    for item in regions:
+        print(f"{item['name']:<16} {item['count']:>6}")
 
 
 def _print_autodl_models(models) -> None:
