@@ -1,0 +1,682 @@
+from __future__ import annotations
+
+import base64
+import json
+import os
+import urllib.error
+import urllib.request
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Callable, Mapping, Optional
+
+from cloudgpu.errors import AdapterError, AuthFailedError, AuthRequiredError
+from cloudgpu.models import AdapterCapabilities, GpuOffer, filter_offers
+
+Fetch = Callable[[str, str, dict, Optional[dict], float], object]
+
+BASE_URL = "https://www.autodl.com/api/v1"
+MARKET_URL = "https://www.autodl.com/market/list"
+DEFAULT_TOKEN_FILE = Path.home() / ".cloudgpu" / "autodl.token"
+TOKEN_HELP = (
+    "浏览器登录 autodl.com，F12 Network 复制任意 /api/v1/ 请求的 "
+    "Authorization，写入 ~/.cloudgpu/autodl.token（chmod 600）"
+    "或设置 CLOUDGPU_AUTODL_TOKEN"
+)
+
+
+@dataclass(frozen=True)
+class AutoDLGpu:
+    name: str
+    memory_gb: Optional[int]
+    series: Optional[str]
+    chip_corp: Optional[str]
+    cpu_arch: Optional[str]
+    extra: Optional[dict] = None
+
+
+@dataclass(frozen=True)
+class AutoDLRegion:
+    region_sign: str
+    region_name: str
+    data_center: str
+    visible: str
+    used_for: str
+    extra: Optional[dict] = None
+
+
+@dataclass(frozen=True)
+class AutoDLRegionGroup:
+    data_center: str
+    region_name: str
+    region_signs: tuple
+
+
+class AutoDLAdapter:
+    platform = "autodl"
+    BASE_URL = BASE_URL
+    MARKET_URL = MARKET_URL
+    HEADERS = {
+        "Content-Type": "application/json",
+        "Referer": "https://www.autodl.com/create",
+        "AppVersion": "0.0.0",
+        "User-Agent": "cloudgpu/0.1",
+    }
+    capabilities = AdapterCapabilities(
+        read_only=True,
+        machine_level=True,
+        region=True,
+        price=True,
+        total=True,
+    )
+
+    def __init__(
+        self,
+        token: Optional[str] = None,
+        token_env: str = "CLOUDGPU_AUTODL_TOKEN",
+        token_file=None,
+        timeout: float = 15.0,
+        fetch: Optional[Fetch] = None,
+        clock=None,
+        env: Optional[Mapping[str, str]] = None,
+    ) -> None:
+        self._explicit_token = (token or "").strip()
+        self._token_env = token_env
+        self._token_file = (
+            Path(token_file).expanduser()
+            if token_file
+            else DEFAULT_TOKEN_FILE
+        )
+        self.timeout = timeout
+        self._fetch = fetch or _http_json
+        self._clock = clock or (lambda: datetime.now(timezone.utc))
+        self._env = os.environ if env is None else env
+
+    def _resolve_token(self) -> str:
+        if self._explicit_token:
+            return self._explicit_token
+
+        for name in (self._token_env, "AUTODL_TOKEN"):
+            value = (self._env.get(name) or "").strip()
+            if value:
+                return value
+
+        path = self._token_file
+        if path and path.exists():
+            try:
+                for line in path.read_text(encoding="utf-8").splitlines():
+                    value = line.strip()
+                    if value:
+                        return value
+            except OSError:
+                raise AuthRequiredError(
+                    f"读取 token 文件失败: {path}"
+                ) from None
+        return ""
+
+    def _require_token(self) -> str:
+        token = self._resolve_token()
+        if not token:
+            raise AuthRequiredError(f"缺少 AutoDL token。{TOKEN_HELP}")
+        expiry = jwt_expiry(token)
+        if expiry is not None and expiry <= self._clock():
+            raise AuthRequiredError("AutoDL token 已过期，请重新获取")
+        return token
+
+    def _call(
+        self,
+        method: str,
+        path: str,
+        payload: Optional[dict] = None,
+        require_auth: bool = True,
+    ):
+        headers = dict(self.HEADERS)
+        if require_auth:
+            headers["Authorization"] = self._require_token()
+
+        try:
+            response = self._fetch(
+                method,
+                self.BASE_URL + path,
+                headers,
+                payload,
+                self.timeout,
+            )
+        except AdapterError:
+            raise
+        except Exception as exc:
+            raise AdapterError(
+                f"请求 AutoDL 失败: {type(exc).__name__}"
+            ) from None
+
+        if not isinstance(response, dict):
+            raise AdapterError("AutoDL 响应格式异常: 顶层不是对象")
+
+        code = response.get("code")
+        if code == "Success":
+            return response.get("data")
+        if code == "AuthorizeFailed":
+            raise AuthFailedError(response.get("msg") or "登录态失效")
+        raise AdapterError(
+            f"AutoDL 返回错误 {code}: {response.get('msg') or ''}"
+        )
+
+    def list_models(self) -> list:
+        data = self._call(
+            "GET", "/machine/gpu_type", require_auth=False
+        )
+        if not isinstance(data, list):
+            raise AdapterError("AutoDL 响应格式异常: gpu_type 不是列表")
+
+        models = []
+        for index, item in enumerate(data):
+            if not isinstance(item, dict):
+                raise AdapterError(
+                    f"AutoDL 响应格式异常: gpu_type[{index}] 不是对象"
+                )
+            name = item.get("gpu_name")
+            if not isinstance(name, str) or not name:
+                raise AdapterError(
+                    f"AutoDL 响应格式异常: gpu_type[{index}].gpu_name 非法"
+                )
+            memory = item.get("gpu_memory")
+            if memory is not None and (
+                isinstance(memory, bool)
+                or not isinstance(memory, int)
+                or memory < 0
+            ):
+                raise AdapterError(
+                    f"AutoDL 响应格式异常: {name}.gpu_memory 非法"
+                )
+            models.append(
+                AutoDLGpu(
+                    name=name,
+                    memory_gb=(
+                        round(memory / 1024 ** 3)
+                        if memory is not None
+                        else None
+                    ),
+                    series=_optional_str(
+                        item.get("gpu_series_type"), name, "gpu_series_type"
+                    ),
+                    chip_corp=_optional_str(
+                        item.get("chip_corp"), name, "chip_corp"
+                    ),
+                    cpu_arch=_optional_str(
+                        item.get("cpu_arch"), name, "cpu_arch"
+                    ),
+                    extra=dict(item),
+                )
+            )
+        return models
+
+    def list_regions(self, include_hidden: bool = False) -> list:
+        data = self._call(
+            "GET", "/region/list", require_auth=False
+        )
+        if not isinstance(data, list):
+            raise AdapterError("AutoDL 响应格式异常: region/list 不是列表")
+
+        regions = []
+        for index, item in enumerate(data):
+            if not isinstance(item, dict):
+                raise AdapterError(
+                    f"AutoDL 响应格式异常: region[{index}] 不是对象"
+                )
+            region_sign = item.get("region_sign")
+            region_name = item.get("region_name")
+            data_center = item.get("data_center")
+            for field, value in (
+                ("region_sign", region_sign),
+                ("region_name", region_name),
+                ("data_center", data_center),
+            ):
+                if not isinstance(value, str) or not value:
+                    raise AdapterError(
+                        f"AutoDL 响应格式异常: region[{index}].{field} 非法"
+                    )
+            visible = item.get("visible")
+            used_for = item.get("used_for")
+            if not isinstance(visible, str) or not isinstance(used_for, str):
+                raise AdapterError(
+                    f"AutoDL 响应格式异常: region[{index}] 可见性字段非法"
+                )
+            if not include_hidden and (
+                visible != "all" or used_for != "all"
+            ):
+                continue
+            regions.append(
+                AutoDLRegion(
+                    region_sign=region_sign,
+                    region_name=region_name,
+                    data_center=data_center,
+                    visible=visible,
+                    used_for=used_for,
+                    extra=dict(item),
+                )
+            )
+        return regions
+
+    def region_groups(self, include_hidden: bool = False) -> list:
+        order = []
+        grouped = {}
+        for region in self.list_regions(include_hidden):
+            if region.data_center not in grouped:
+                grouped[region.data_center] = {
+                    "region_name": region.region_name,
+                    "region_signs": [],
+                }
+                order.append(region.data_center)
+            grouped[region.data_center]["region_signs"].append(
+                region.region_sign
+            )
+
+        groups = []
+        for data_center in order:
+            item = grouped[data_center]
+            signs = tuple(dict.fromkeys(item["region_signs"]))
+            groups.append(
+                AutoDLRegionGroup(
+                    data_center=data_center,
+                    region_name=item["region_name"],
+                    region_signs=signs,
+                )
+            )
+        return groups
+
+    def list_offers(
+        self,
+        *,
+        kind: Optional[str] = None,
+        regions=None,
+        models=None,
+    ) -> list:
+        self._require_token()
+        if kind is None:
+            kind = "region"
+        if kind != "region":
+            raise ValueError(f"不支持的 kind: {kind}")
+
+        region_patterns = _as_list(regions)
+        groups = self.region_groups()
+        if region_patterns:
+            groups = [
+                group
+                for group in groups
+                if any(
+                    pattern in (group.region_name, group.data_center)
+                    or pattern in group.region_signs
+                    for pattern in region_patterns
+                )
+            ]
+            if not groups:
+                raise ValueError(
+                    f"未找到匹配地区: {', '.join(region_patterns)}"
+                )
+
+        catalog = {gpu.name: gpu for gpu in self.list_models()}
+        checked_at = _format_time(self._clock())
+        offers = []
+
+        for group in groups:
+            data = self._call(
+                "POST",
+                "/machine/region/gpu_type",
+                {"region_sign_list": list(group.region_signs)},
+            )
+            if not isinstance(data, list):
+                raise AdapterError(
+                    "AutoDL 响应格式异常: region/gpu_type 不是列表"
+                )
+
+            parsed = {}
+            for index, item in enumerate(data):
+                if not isinstance(item, dict):
+                    raise AdapterError(
+                        f"AutoDL 响应格式异常: region/gpu_type[{index}] 不是对象"
+                    )
+                for model, info in item.items():
+                    if not isinstance(model, str) or not model:
+                        raise AdapterError(
+                            f"AutoDL 响应格式异常: region/gpu_type[{index}] 型号非法"
+                        )
+                    if not isinstance(info, dict):
+                        raise AdapterError(
+                            f"AutoDL 响应格式异常: {model} 计数不是对象"
+                        )
+                    idle = info.get("idle_gpu_num")
+                    total = info.get("total_gpu_num")
+                    if not _is_non_negative_int(idle):
+                        raise AdapterError(
+                            f"AutoDL 响应格式异常: {model}.idle_gpu_num 非法"
+                        )
+                    if not _is_non_negative_int(total):
+                        raise AdapterError(
+                            f"AutoDL 响应格式异常: {model}.total_gpu_num 非法"
+                        )
+                    parsed[model] = (idle, total, dict(info))
+
+            for model, (idle, total, info) in parsed.items():
+                meta = catalog.get(model)
+                offers.append(
+                    GpuOffer(
+                        platform=self.platform,
+                        service_kind="region",
+                        gpu_model=model,
+                        display_name=model,
+                        description="",
+                        gpu_memory_gb=(
+                            meta.memory_gb if meta is not None else None
+                        ),
+                        free=idle,
+                        total=total,
+                        region=group.region_name,
+                        machine_id=None,
+                        price_per_hour=None,
+                        charge_type="payg",
+                        url=self.MARKET_URL,
+                        checked_at=checked_at,
+                        extra={
+                            "data_center": group.data_center,
+                            "region_signs": list(group.region_signs),
+                            "series": (
+                                meta.series if meta is not None else None
+                            ),
+                            "chip_corp": (
+                                meta.chip_corp
+                                if meta is not None
+                                else None
+                            ),
+                            "cpu_arch": (
+                                meta.cpu_arch
+                                if meta is not None
+                                else None
+                            ),
+                            "raw": info,
+                        },
+                    )
+                )
+
+        return filter_offers(offers, _as_list(models), min_free=0)
+
+    def list_machines(
+        self,
+        *,
+        region: str,
+        gpu_model: str,
+        min_idle: int = 1,
+        page_size: int = 90,
+        max_pages: int = 20,
+    ) -> list:
+        self._require_token()
+        if not isinstance(region, str) or not region:
+            raise ValueError("region 不能为空")
+        if not isinstance(gpu_model, str) or not gpu_model:
+            raise ValueError("gpu_model 不能为空")
+        if min_idle < 0:
+            raise ValueError("min_idle 不能为负数")
+        if page_size < 1:
+            raise ValueError("page_size 必须大于 0")
+        if max_pages < 1:
+            raise ValueError("max_pages 必须大于 0")
+
+        matches = [
+            item
+            for item in self.list_regions()
+            if region
+            in (item.region_name, item.data_center, item.region_sign)
+        ]
+        if not matches:
+            raise ValueError(f"未知地区: {region}")
+
+        signs = tuple(
+            dict.fromkeys(item.region_sign for item in matches)
+        )
+        region_name = matches[0].region_name
+        catalog = {gpu.name: gpu for gpu in self.list_models()}
+        meta = catalog.get(gpu_model)
+        checked_at = _format_time(self._clock())
+        offers = []
+        page = 1
+
+        while True:
+            data = self._call(
+                "POST",
+                "/user/machine/list",
+                {
+                    "charge_type": "payg",
+                    "region_sign": "",
+                    "region_sign_list": list(signs),
+                    "gpu_type_name": [gpu_model],
+                    "machine_tag_name": [],
+                    "gpu_idle_num": min_idle,
+                    "mount_net_disk": False,
+                    "cpu_arch": [],
+                    "chip_corp": [],
+                    "default_order": True,
+                    "page_index": page,
+                    "page_size": page_size,
+                },
+            )
+            if not isinstance(data, dict):
+                raise AdapterError(
+                    "AutoDL 响应格式异常: machine/list 不是对象"
+                )
+            items = data.get("list")
+            if not isinstance(items, list):
+                raise AdapterError(
+                    "AutoDL 响应格式异常: machine/list.list 不是列表"
+                )
+            result_total = data.get("result_total")
+            if not _is_non_negative_int(result_total):
+                raise AdapterError(
+                    "AutoDL 响应格式异常: machine/list.result_total 非法"
+                )
+
+            for index, item in enumerate(items):
+                offer = self._machine_offer(
+                    item,
+                    index,
+                    region_name,
+                    meta,
+                    checked_at,
+                    min_idle,
+                )
+                if offer is not None:
+                    offers.append(offer)
+
+            if not items or page * page_size >= result_total:
+                break
+            if page >= max_pages:
+                raise AdapterError(
+                    "AutoDL 机器列表分页不完整，已超过 max_pages"
+                )
+            page += 1
+
+        offers.sort(
+            key=lambda offer: (
+                offer.price_per_hour is None,
+                offer.price_per_hour or 0,
+                offer.machine_id or "",
+            )
+        )
+        return offers
+
+    def _machine_offer(
+        self,
+        item,
+        index: int,
+        region_name: str,
+        meta,
+        checked_at: str,
+        min_idle: int,
+    ):
+        if not isinstance(item, dict):
+            raise AdapterError(
+                f"AutoDL 响应格式异常: machine/list[{index}] 不是对象"
+            )
+        machine_id = item.get("machine_id")
+        gpu_name = item.get("gpu_name")
+        idle = item.get("gpu_idle_num")
+        total = item.get("gpu_number")
+        if not isinstance(machine_id, str) or not machine_id:
+            raise AdapterError(
+                f"AutoDL 响应格式异常: machine/list[{index}].machine_id 非法"
+            )
+        if not isinstance(gpu_name, str) or not gpu_name:
+            raise AdapterError(
+                f"AutoDL 响应格式异常: {machine_id}.gpu_name 非法"
+            )
+        if not _is_non_negative_int(idle):
+            raise AdapterError(
+                f"AutoDL 响应格式异常: {machine_id}.gpu_idle_num 非法"
+            )
+        if not _is_non_negative_int(total):
+            raise AdapterError(
+                f"AutoDL 响应格式异常: {machine_id}.gpu_number 非法"
+            )
+
+        if item.get("on_line") in (0, 3, 4, 5, 6):
+            return None
+
+        max_instances = item.get("max_instance_num")
+        bound = item.get("binding_instance_num")
+        if (
+            isinstance(max_instances, int)
+            and not isinstance(max_instances, bool)
+            and isinstance(bound, int)
+            and not isinstance(bound, bool)
+            and max_instances <= bound
+        ):
+            return None
+
+        if idle < min_idle:
+            return None
+
+        price_raw = item.get("payg_price")
+        if price_raw is None:
+            price = None
+        elif isinstance(price_raw, bool) or not isinstance(
+            price_raw, (int, float)
+        ):
+            raise AdapterError(
+                f"AutoDL 响应格式异常: {machine_id}.payg_price 非法"
+            )
+        else:
+            price = float(price_raw) / 1000
+
+        base = item.get("machine_base_info") or {}
+        if not isinstance(base, dict):
+            raise AdapterError(
+                f"AutoDL 响应格式异常: {machine_id}.machine_base_info 非法"
+            )
+        cpu_name = base.get("cpu_name")
+        if cpu_name is not None and not isinstance(cpu_name, str):
+            raise AdapterError(
+                f"AutoDL 响应格式异常: {machine_id}.cpu_name 非法"
+            )
+
+        host_region = item.get("region_name")
+        if not isinstance(host_region, str) or not host_region:
+            host_region = region_name
+
+        return GpuOffer(
+            platform=self.platform,
+            service_kind="machine",
+            gpu_model=gpu_name,
+            display_name=gpu_name,
+            description=item.get("machine_alias") or "",
+            gpu_memory_gb=meta.memory_gb if meta is not None else None,
+            free=idle,
+            total=total,
+            region=host_region,
+            machine_id=machine_id,
+            price_per_hour=price,
+            charge_type="payg",
+            url=self.MARKET_URL,
+            checked_at=checked_at,
+            extra={
+                "machine_alias": item.get("machine_alias"),
+                "cpu_per_gpu": item.get("cpu_per_gpu"),
+                "mem_per_gpu": item.get("mem_per_gpu"),
+                "highest_cuda_version": item.get(
+                    "highest_cuda_version"
+                ),
+                "cpu_name": cpu_name,
+                "on_line": item.get("on_line"),
+                "region_sign": item.get("region_sign"),
+                "raw": dict(item),
+            },
+        )
+
+
+def _as_list(value):
+    if value is None:
+        return []
+    if isinstance(value, str):
+        return [value]
+    return list(value)
+
+
+def _is_non_negative_int(value) -> bool:
+    return (
+        isinstance(value, int)
+        and not isinstance(value, bool)
+        and value >= 0
+    )
+
+
+def _format_time(value: datetime) -> str:
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _optional_str(value, name: str, field: str) -> Optional[str]:
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise AdapterError(
+            f"AutoDL 响应格式异常: {name}.{field} 不是字符串"
+        )
+    return value
+
+
+def jwt_expiry(token: str) -> Optional[datetime]:
+    try:
+        payload = token.split(".")[1]
+        payload += "=" * (-len(payload) % 4)
+        data = json.loads(base64.urlsafe_b64decode(payload))
+        return datetime.fromtimestamp(int(data["exp"]), tz=timezone.utc)
+    except Exception:
+        return None
+
+
+def _http_json(
+    method: str,
+    url: str,
+    headers: dict,
+    payload: Optional[dict],
+    timeout: float,
+) -> object:
+    body = None
+    if payload is not None:
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+
+    request = urllib.request.Request(
+        url,
+        data=body,
+        headers=headers,
+        method=method,
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            raw = response.read()
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        reason = getattr(exc, "reason", None) or type(exc).__name__
+        raise AdapterError(f"请求 AutoDL 失败: {reason}") from None
+
+    try:
+        return json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        raise AdapterError("AutoDL 响应不是合法 JSON") from None

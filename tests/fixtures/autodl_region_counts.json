@@ -1,0 +1,8 @@
+{
+  "code": "Success",
+  "data": [
+    {"RTX 4090": {"idle_gpu_num": 3, "total_gpu_num": 10}},
+    {"A100-SXM4-80GB": {"idle_gpu_num": 0, "total_gpu_num": 2}},
+    {"RTX 5090": {"idle_gpu_num": 1, "total_gpu_num": 4}}
+  ]
+}

@@ -4,11 +4,17 @@ import argparse
 import json
 import os
 import sys
+from dataclasses import asdict
 from pathlib import Path
 from typing import Optional, Sequence
 
+from cloudgpu.adapters.autodl import AutoDLAdapter
 from cloudgpu.adapters.mornai import MornAIAdapter
-from cloudgpu.errors import AdapterError
+from cloudgpu.errors import (
+    AdapterError,
+    AuthFailedError,
+    AuthRequiredError,
+)
 from cloudgpu.models import GpuOffer, filter_offers
 from cloudgpu.notify import (
     CompositeNotifier,
@@ -128,6 +134,49 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="与 --once 一起使用，输出本轮事件和状态",
     )
+
+    autodl = subparsers.add_parser("autodl", help="AutoDL 只读查询")
+    autodl_sub = autodl.add_subparsers(
+        dest="autodl_command",
+        required=True,
+    )
+
+    autodl_models = autodl_sub.add_parser("models", help="型号目录")
+    autodl_models.add_argument("--json", action="store_true")
+    autodl_models.add_argument("--token-file", default=None)
+
+    autodl_regions = autodl_sub.add_parser("regions", help="地区列表")
+    autodl_regions.add_argument("--json", action="store_true")
+    autodl_regions.add_argument("--token-file", default=None)
+
+    autodl_offers = autodl_sub.add_parser(
+        "offers", help="地区级空闲数"
+    )
+    autodl_offers.add_argument(
+        "--region", action="append", default=[], metavar="TEXT"
+    )
+    autodl_offers.add_argument(
+        "--gpu", action="append", default=[], metavar="TEXT"
+    )
+    autodl_offers.add_argument(
+        "--min-free", type=int, default=1, metavar="N"
+    )
+    autodl_offers.add_argument(
+        "--all", action="store_true", help="包含 0 空闲的型号"
+    )
+    autodl_offers.add_argument("--json", action="store_true")
+    autodl_offers.add_argument("--token-file", default=None)
+
+    autodl_machines = autodl_sub.add_parser(
+        "machines", help="机器明细"
+    )
+    autodl_machines.add_argument("--region", required=True)
+    autodl_machines.add_argument("--gpu", required=True)
+    autodl_machines.add_argument(
+        "--min-idle", type=int, default=1, metavar="N"
+    )
+    autodl_machines.add_argument("--json", action="store_true")
+    autodl_machines.add_argument("--token-file", default=None)
     return parser
 
 
@@ -155,6 +204,8 @@ def main(
             random_func=random_func,
             env=env,
         )
+    if args.command == "autodl":
+        return _run_autodl(args, adapter=adapter, env=env)
     return 2
 
 
@@ -283,6 +334,188 @@ def _run_watch_command(
     except ValueError as exc:
         print(f"错误: {exc}", file=sys.stderr)
         return 2
+
+
+def _run_autodl(args, *, adapter=None, env=None) -> int:
+    resolved_env = os.environ if env is None else env
+    token_file = (
+        Path(args.token_file).expanduser()
+        if getattr(args, "token_file", None)
+        else None
+    )
+    active = adapter or AutoDLAdapter(
+        token_file=token_file,
+        env=resolved_env,
+    )
+    command = args.autodl_command
+
+    try:
+        if command == "models":
+            models = active.list_models()
+            if args.json:
+                print(
+                    json.dumps(
+                        {
+                            "platform": "autodl",
+                            "models": [asdict(item) for item in models],
+                        },
+                        ensure_ascii=False,
+                    )
+                )
+            else:
+                _print_autodl_models(models)
+        elif command == "regions":
+            regions = active.list_regions()
+            if args.json:
+                print(
+                    json.dumps(
+                        {
+                            "platform": "autodl",
+                            "regions": [
+                                asdict(item) for item in regions
+                            ],
+                        },
+                        ensure_ascii=False,
+                    )
+                )
+            else:
+                _print_autodl_regions(regions)
+        elif command == "offers":
+            if args.min_free < 0:
+                print(
+                    "错误: --min-free 不能为负数",
+                    file=sys.stderr,
+                )
+                return 2
+            min_free = 0 if args.all else args.min_free
+            offers = active.list_offers(
+                kind="region",
+                regions=args.region,
+                models=args.gpu,
+            )
+            offers = filter_offers(offers, args.gpu, min_free)
+            if args.json:
+                print(
+                    json.dumps(
+                        {
+                            "platform": "autodl",
+                            "kind": "region",
+                            "offers": [
+                                offer.to_dict() for offer in offers
+                            ],
+                        },
+                        ensure_ascii=False,
+                    )
+                )
+            else:
+                _print_autodl_offers(offers)
+        elif command == "machines":
+            if args.min_idle < 1:
+                print(
+                    "错误: --min-idle 不能小于 1",
+                    file=sys.stderr,
+                )
+                return 2
+            offers = active.list_machines(
+                region=args.region,
+                gpu_model=args.gpu,
+                min_idle=args.min_idle,
+            )
+            if args.json:
+                print(
+                    json.dumps(
+                        {
+                            "platform": "autodl",
+                            "kind": "machine",
+                            "offers": [
+                                offer.to_dict() for offer in offers
+                            ],
+                        },
+                        ensure_ascii=False,
+                    )
+                )
+            else:
+                _print_autodl_machines(offers)
+        else:
+            return 2
+    except AuthRequiredError as exc:
+        print(f"错误: {exc}", file=sys.stderr)
+        return 2
+    except AuthFailedError as exc:
+        print(f"错误: {exc}", file=sys.stderr)
+        return 3
+    except AdapterError as exc:
+        print(f"错误: {exc}", file=sys.stderr)
+        return 3
+    except ValueError as exc:
+        print(f"错误: {exc}", file=sys.stderr)
+        return 2
+    return 0
+
+
+def _print_autodl_models(models) -> None:
+    print(f"{'GPU':<28} {'MEM':<6} {'SERIES':<18} {'ARCH':<6}")
+    print(f"{'-' * 28} {'-' * 6} {'-' * 18} {'-' * 6}")
+    for item in models:
+        memory = (
+            f"{item.memory_gb}G"
+            if item.memory_gb is not None
+            else "-"
+        )
+        print(
+            f"{item.name:<28} {memory:<6} "
+            f"{(item.series or '-'):<18} {(item.cpu_arch or '-'):<6}"
+        )
+
+
+def _print_autodl_regions(regions) -> None:
+    print(
+        f"{'REGION':<12} {'DATA_CENTER':<14} "
+        f"{'SIGN':<12} {'VISIBLE':<10}"
+    )
+    print(f"{'-' * 12} {'-' * 14} {'-' * 12} {'-' * 10}")
+    for item in regions:
+        print(
+            f"{item.region_name:<12} {item.data_center:<14} "
+            f"{item.region_sign:<12} {item.visible:<10}"
+        )
+
+
+def _print_autodl_offers(offers) -> None:
+    print(f"{'REGION':<12} {'GPU':<28} {'FREE/TOTAL':>12}")
+    print(f"{'-' * 12} {'-' * 28} {'-' * 12}")
+    for offer in offers:
+        total = offer.total if offer.total is not None else "?"
+        print(
+            f"{(offer.region or '-'):<12} {offer.display_name:<28} "
+            f"{f'{offer.free}/{total}':>12}"
+        )
+
+
+def _print_autodl_machines(offers) -> None:
+    print(
+        f"{'MACHINE':<16} {'GPU':<28} {'IDLE/TOTAL':>12} "
+        f"{'PRICE':>8} {'CUDA':<8} {'CPU':<28}"
+    )
+    print(
+        f"{'-' * 16} {'-' * 28} {'-' * 12} "
+        f"{'-' * 8} {'-' * 8} {'-' * 28}"
+    )
+    for offer in offers:
+        extra = offer.extra or {}
+        price = (
+            f"¥{offer.price_per_hour:.2f}"
+            if offer.price_per_hour is not None
+            else "-"
+        )
+        total = offer.total if offer.total is not None else "?"
+        cuda = extra.get("highest_cuda_version") or "-"
+        cpu = extra.get("cpu_name") or "-"
+        print(
+            f"{(offer.machine_id or '-'):<16} {offer.display_name:<28} "
+            f"{f'{offer.free}/{total}':>12} {price:>8} "
+            f"{cuda:<8} {cpu:<28}"
+        )
 
 
 def default_state_path() -> Path:

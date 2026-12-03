@@ -1,0 +1,41 @@
+{
+  "code": "Success",
+  "data": {
+    "result_total": 3,
+    "max_page": 1,
+    "page_index": 1,
+    "list": [
+      {
+        "machine_id": "m-1",
+        "machine_alias": "西北B区 / 727机",
+        "gpu_name": "RTX 4090",
+        "gpu_idle_num": 2,
+        "gpu_number": 4,
+        "payg_price": 2500,
+        "on_line": 1,
+        "region_sign": "west-B",
+        "region_name": "西北B区",
+        "cpu_per_gpu": 8,
+        "mem_per_gpu": 34359738368,
+        "highest_cuda_version": "12.8",
+        "machine_base_info": {"cpu_name": "Intel Xeon Gold 6248R"}
+      },
+      {
+        "machine_id": "m-2",
+        "gpu_name": "RTX 4090",
+        "gpu_idle_num": 0,
+        "gpu_number": 4,
+        "payg_price": 2400,
+        "on_line": 1
+      },
+      {
+        "machine_id": "m-3",
+        "gpu_name": "RTX 4090",
+        "gpu_idle_num": 3,
+        "gpu_number": 4,
+        "payg_price": 2600,
+        "on_line": 0
+      }
+    ]
+  }
+}
