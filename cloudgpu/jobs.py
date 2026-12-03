@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from cloudgpu.adapters.autodl import AutoDLAdapter
+from cloudgpu.adapters.gongji import GongjiAdapter
 from cloudgpu.adapters.gpushare import GpuShareAdapter
 from cloudgpu.adapters.mornai import MornAIAdapter
 from cloudgpu.notify import CompositeNotifier, build_notifiers
@@ -28,8 +29,12 @@ def build_jobs(
                 adapters[platform] = AutoDLAdapter(
                     token_file=token_file, env=env
                 )
-            else:
+            elif platform == "gpushare":
                 adapters[platform] = GpuShareAdapter(
+                    token_file=token_file, env=env
+                )
+            else:
+                adapters[platform] = GongjiAdapter(
                     token_file=token_file, env=env
                 )
         return adapters[platform]
@@ -71,6 +76,10 @@ def build_jobs(
             job = _mornai_job(target, adapter, notifier)
         elif target.platform == "autodl":
             job = _autodl_job(
+                target, adapter, notifier, token_file
+            )
+        elif target.platform == "gongji":
+            job = _gongji_job(
                 target, adapter, notifier, token_file
             )
         else:
@@ -190,6 +199,80 @@ def _autodl_region_prefixes(adapter, regions) -> tuple:
         )
     return tuple(
         f"autodl|region|{name}|" for name in names
+    )
+
+
+def _gongji_job(target, adapter, notifier, token_file) -> WatchJob:
+    options = target.options
+    gpu = options.get("gpu")
+    region = options.get("region")
+    min_free = options["min_free"]
+    reset_prefixes = _gongji_prefixes(adapter, gpu, region)
+
+    return WatchJob(
+        name=target.name,
+        platform="gongji",
+        kinds=("region",),
+        gpu_patterns=(gpu,) if gpu else (),
+        min_free=min_free,
+        fetch_offers=lambda kind: adapter.list_resources(
+            gpu_model=gpu,
+            region=region,
+            min_free=min_free,
+            max_price=options.get("max_price"),
+            min_vram_gb=options.get("min_vram"),
+            min_ram_gb=options.get("min_ram"),
+        ),
+        reset_prefixes=reset_prefixes,
+        credential_hint=_credential_hint(
+            "gongji", token_file=token_file
+        ),
+        notifier=notifier,
+    )
+
+
+def _gongji_prefixes(adapter, gpu, region) -> tuple:
+    if not gpu and not region:
+        return ("gongji|region|",)
+
+    region_names = None
+    if region:
+        regions = adapter.list_regions()
+        region_names = [
+            item["name"]
+            for item in regions
+            if region.casefold() in item["name"].casefold()
+        ]
+        if not region_names:
+            raise ValueError(f"共绩地区不存在: {region}")
+
+    model_names = None
+    if gpu:
+        models = adapter.list_models()
+        model_names = [
+            item["name"]
+            for item in models
+            if gpu.casefold() in item["name"].casefold()
+        ]
+        if not model_names:
+            raise ValueError(f"共绩型号不存在: {gpu}")
+
+    if region_names is not None and model_names is None:
+        return tuple(
+            f"gongji|region|{name}|"
+            for name in region_names
+        )
+
+    if region_names is None:
+        regions = adapter.list_regions()
+        region_names = [item["name"] for item in regions]
+        if not region_names:
+            raise ValueError("共绩没有可用地区")
+
+    return tuple(
+        f"gongji|region|{region_name}|{model}|"
+        for region_name in region_names
+        for model in model_names
     )
 
 

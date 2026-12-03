@@ -87,6 +87,41 @@ class FakeGpuShare:
         return []
 
 
+class FakeGongji:
+    platform = "gongji"
+
+    def __init__(self, error=None):
+        self.error = error
+        self.calls = []
+        self.token_calls = 0
+        self.model_calls = 0
+        self.region_calls = 0
+
+    def require_token(self):
+        self.token_calls += 1
+        if self.error == "token":
+            raise AuthRequiredError("缺少共绩 token。gongji.token")
+        return "tok"
+
+    def list_models(self):
+        self.model_calls += 1
+        return [
+            {
+                "name": "4090 x1 (24G/16C/64G)",
+                "count": 1,
+                "min_price": 2.52,
+            }
+        ]
+
+    def list_regions(self):
+        self.region_calls += 1
+        return [{"name": "广东", "count": 1}]
+
+    def list_resources(self, **kwargs):
+        self.calls.append(("resources", kwargs))
+        return []
+
+
 def target(name, platform, notify=None, **options):
     options.setdefault("min_free", 1)
     return TargetConfig(name, platform, options, notify)
@@ -287,6 +322,94 @@ class BuildJobsTests(unittest.TestCase):
             adapters={"autodl": auto},
         )
         self.assertEqual(auto.token_calls, 1)
+
+    def test_builds_gongji_job(self):
+        gs = FakeGongji()
+        jobs, _ = self.make_jobs(
+            [
+                target(
+                    "gongji-4090",
+                    "gongji",
+                    gpu="4090",
+                    region="广东",
+                    max_price=3,
+                    min_vram=24,
+                    min_ram=16,
+                )
+            ],
+            adapters={"gongji": gs},
+        )
+        job = jobs[0]
+        self.assertEqual(job.kinds, ("region",))
+        self.assertEqual(job.gpu_patterns, ("4090",))
+        self.assertEqual(
+            job.reset_prefixes,
+            ("gongji|region|广东|4090 x1 (24G/16C/64G)|",),
+        )
+        job.fetch_offers("region")
+        call = gs.calls[0][1]
+        self.assertEqual(call["gpu_model"], "4090")
+        self.assertEqual(call["region"], "广东")
+        self.assertEqual(call["min_free"], 1)
+        self.assertEqual(call["max_price"], 3)
+        self.assertEqual(call["min_vram_gb"], 24)
+        self.assertEqual(call["min_ram_gb"], 16)
+
+    def test_gongji_prefix_no_filter(self):
+        gs = FakeGongji()
+        jobs, _ = self.make_jobs(
+            [target("gongji", "gongji")],
+            adapters={"gongji": gs},
+        )
+        self.assertEqual(
+            jobs[0].reset_prefixes, ("gongji|region|",)
+        )
+        self.assertEqual(gs.model_calls, 0)
+        self.assertEqual(gs.region_calls, 0)
+
+    def test_gongji_prefix_region_only(self):
+        gs = FakeGongji()
+        jobs, _ = self.make_jobs(
+            [target("gongji", "gongji", region="广东")],
+            adapters={"gongji": gs},
+        )
+        self.assertEqual(
+            jobs[0].reset_prefixes, ("gongji|region|广东|",)
+        )
+        self.assertEqual(gs.model_calls, 0)
+        self.assertEqual(gs.region_calls, 1)
+
+    def test_gongji_prefix_gpu_only(self):
+        gs = FakeGongji()
+        jobs, _ = self.make_jobs(
+            [target("gongji", "gongji", gpu="4090")],
+            adapters={"gongji": gs},
+        )
+        self.assertEqual(
+            jobs[0].reset_prefixes,
+            ("gongji|region|广东|4090 x1 (24G/16C/64G)|",),
+        )
+        self.assertEqual(gs.model_calls, 1)
+        self.assertEqual(gs.region_calls, 1)
+
+    def test_gongji_missing_token_raises(self):
+        with self.assertRaises(AuthRequiredError):
+            self.make_jobs(
+                [target("gongji", "gongji", gpu="4090")],
+                adapters={"gongji": FakeGongji(error="token")},
+            )
+
+    def test_gongji_unknown_model_or_region_raises(self):
+        with self.assertRaises(ValueError):
+            self.make_jobs(
+                [target("gongji", "gongji", gpu="不存在")],
+                adapters={"gongji": FakeGongji()},
+            )
+        with self.assertRaises(ValueError):
+            self.make_jobs(
+                [target("gongji", "gongji", region="不存在")],
+                adapters={"gongji": FakeGongji()},
+            )
 
     def test_gpushare_no_filter_skips_catalog_scans(self):
         gs = FakeGpuShare()

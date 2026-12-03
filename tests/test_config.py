@@ -200,6 +200,73 @@ class ConfigLoadTests(unittest.TestCase):
             with self.assertRaises(ConfigError):
                 load_config(write_config(tmp, data))
 
+    def test_gongji_target_fields(self):
+        data = base_config()
+        data["platforms"]["gongji"] = {
+            "token_file": "~/.cloudgpu/gongji.token"
+        }
+        data["targets"] = [
+            {
+                "name": "gongji-4090",
+                "platform": "gongji",
+                "gpu": "4090",
+                "region": "广东",
+                "min_free": 1,
+                "max_price": 3,
+                "min_vram": 24,
+                "min_ram": 16,
+            }
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            config = load_config(write_config(tmp, data))
+        options = config.targets[0].options
+        self.assertEqual(options["gpu"], "4090")
+        self.assertEqual(options["region"], "广东")
+        self.assertEqual(options["min_free"], 1)
+        self.assertEqual(options["max_price"], 3.0)
+        self.assertEqual(options["min_vram"], 24.0)
+        self.assertEqual(options["min_ram"], 16.0)
+        self.assertEqual(
+            config.platforms["gongji"]["token_file"],
+            "~/.cloudgpu/gongji.token",
+        )
+
+    def test_gongji_accepts_single_item_lists(self):
+        data = base_config()
+        data["targets"] = [
+            {
+                "name": "gongji",
+                "platform": "gongji",
+                "gpu": ["4090"],
+                "region": ["广东"],
+            }
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            config = load_config(write_config(tmp, data))
+        options = config.targets[0].options
+        self.assertEqual(options["gpu"], "4090")
+        self.assertEqual(options["region"], "广东")
+
+    def test_gongji_invalid_fields_raise(self):
+        cases = [
+            ("gpu", ["4090", "A100"]),
+            ("region", ["广东", "北京"]),
+            ("max_price", -1),
+            ("min_cuda", "12.4"),
+        ]
+        for key, value in cases:
+            with self.subTest(key=key):
+                data = base_config()
+                target = {
+                    "name": "gongji",
+                    "platform": "gongji",
+                }
+                target[key] = value
+                data["targets"] = [target]
+                with tempfile.TemporaryDirectory() as tmp:
+                    with self.assertRaises(ConfigError):
+                        load_config(write_config(tmp, data))
+
     def test_missing_or_invalid_json_raises(self):
         with tempfile.TemporaryDirectory() as tmp:
             with self.assertRaises(ConfigError):

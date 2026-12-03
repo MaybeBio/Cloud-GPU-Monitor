@@ -13,7 +13,7 @@ class ConfigError(ValueError):
     """配置文件缺失、语法错误或字段非法。"""
 
 
-KNOWN_PLATFORMS = {"mornai", "autodl", "gpushare"}
+KNOWN_PLATFORMS = {"mornai", "autodl", "gpushare", "gongji"}
 TOP_LEVEL_KEYS = {
     "interval",
     "jitter",
@@ -194,6 +194,33 @@ def _parse_target(item, index: int, platforms: dict) -> TargetConfig:
             "regions": regions,
             "gpu": gpu,
             "min_free": min_free,
+        }
+    elif platform == "gongji":
+        allowed = COMMON_TARGET_KEYS | {
+            "gpu",
+            "region",
+            "max_price",
+            "min_vram",
+            "min_ram",
+        }
+        _check_keys(item, allowed, label)
+        options = {
+            "gpu": _single_optional_str(
+                item.get("gpu"), f"{label}.gpu"
+            ),
+            "region": _single_optional_str(
+                item.get("region"), f"{label}.region"
+            ),
+            "min_free": min_free,
+            "max_price": _optional_number(
+                item.get("max_price"), f"{label}.max_price"
+            ),
+            "min_vram": _optional_number(
+                item.get("min_vram"), f"{label}.min_vram"
+            ),
+            "min_ram": _optional_number(
+                item.get("min_ram"), f"{label}.min_ram"
+            ),
         }
     else:
         allowed = COMMON_TARGET_KEYS | {

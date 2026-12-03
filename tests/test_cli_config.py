@@ -6,7 +6,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
 from cloudgpu.cli import main
-from cloudgpu.errors import AdapterError
+from cloudgpu.errors import AdapterError, AuthRequiredError
 from cloudgpu.lock import FileLock
 from cloudgpu.models import GpuOffer
 from cloudgpu.watch import WatchState
@@ -37,6 +37,82 @@ class FakeMornAI:
                 checked_at="2026-12-04T12:00:00Z",
             )
         ]
+
+
+class FakeGongji:
+    platform = "gongji"
+
+    def __init__(self, error=None):
+        self.error = error
+        self.calls = []
+        self.token_calls = 0
+
+    def require_token(self):
+        self.token_calls += 1
+        if self.error == "token":
+            raise AuthRequiredError("缺少共绩 token。gongji.token")
+        return "tok"
+
+    def list_models(self):
+        return [
+            {
+                "name": "4090 x1 (24G/16C/64G)",
+                "count": 1,
+                "min_price": 2.52,
+            }
+        ]
+
+    def list_regions(self):
+        return [{"name": "广东", "count": 1}]
+
+    def list_resources(self, **kwargs):
+        self.calls.append(kwargs)
+        return [
+            GpuOffer(
+                platform="gongji",
+                service_kind="region",
+                gpu_model="4090 x1 (24G/16C/64G)",
+                display_name="4090 x1 (24G/16C/64G)",
+                description="RTX 4090",
+                gpu_memory_gb=24,
+                free=3,
+                total=None,
+                region="广东",
+                price_per_hour=2.52,
+                url="https://www.gongjiyun.com",
+                checked_at="2026-12-04T12:00:00Z",
+            )
+        ]
+
+
+def write_gongji_config(directory, state_file):
+    path = Path(directory) / "gongji-config.json"
+    path.write_text(
+        json.dumps(
+            {
+                "interval": 30,
+                "jitter": 5,
+                "state_file": str(state_file),
+                "notify": ["terminal"],
+                "platforms": {
+                    "gongji": {
+                        "token_file": "~/.cloudgpu/gongji.token"
+                    }
+                },
+                "targets": [
+                    {
+                        "name": "gongji-4090",
+                        "platform": "gongji",
+                        "gpu": "4090",
+                        "region": "广东",
+                    }
+                ],
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    return path
 
 
 def write_config(directory, state_file):
@@ -241,6 +317,39 @@ class ConfigWatchCliTests(unittest.TestCase):
             payload = json.loads(out)
             self.assertEqual(len(payload["jobs"]), 2)
             self.assertIn("[available]", err)
+
+    def test_gongji_config_once_json(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            config = write_gongji_config(
+                tmp, Path(tmp) / "state.json"
+            )
+            fake = FakeGongji()
+            code, out, _ = run_cli(
+                [
+                    "watch", "--config", str(config),
+                    "--once", "--json", "--quiet",
+                ],
+                {"gongji": fake},
+            )
+            self.assertEqual(code, 0)
+            payload = json.loads(out)
+            self.assertEqual(payload["jobs"][0]["name"], "gongji-4090")
+            self.assertEqual(len(payload["jobs"][0]["events"]), 1)
+            self.assertEqual(fake.token_calls, 1)
+            self.assertEqual(fake.calls[0]["gpu_model"], "4090")
+            self.assertEqual(fake.calls[0]["region"], "广东")
+
+    def test_gongji_missing_token_exit_two(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            config = write_gongji_config(
+                tmp, Path(tmp) / "state.json"
+            )
+            code, _, err = run_cli(
+                ["watch", "--config", str(config), "--once"],
+                {"gongji": FakeGongji(error="token")},
+            )
+            self.assertEqual(code, 2)
+            self.assertIn("gongji.token", err)
 
     def test_notify_override_accepted(self):
         with tempfile.TemporaryDirectory() as tmp:
