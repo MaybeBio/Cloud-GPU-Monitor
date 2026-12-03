@@ -88,6 +88,19 @@ class EdgeTests(unittest.TestCase):
         events = evaluate_success([make_offer("X", 1)], state, **args)
         self.assertEqual([e.kind for e in events], ["available"])
 
+    def test_available_body_mentions_mornai_platform_scope(self):
+        state = WatchState()
+        events = evaluate_success(
+            [make_offer("X", 1)],
+            state,
+            platform="mornai",
+            kinds=("cloud",),
+            gpu_patterns=(),
+            min_free=1,
+            checked_at="2026-12-03T12:00:00Z",
+        )
+        self.assertIn("全平台", events[0].body)
+
     def test_kinds_are_isolated(self):
         state = WatchState()
         args = dict(

@@ -270,17 +270,20 @@ def _http_post(url: str, payload: dict, form: bool) -> dict:
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         content_type = "application/json"
 
-    request = urllib.request.Request(
-        url,
-        data=body,
-        headers={"Content-Type": content_type},
-        method="POST",
-    )
     try:
+        request = urllib.request.Request(
+            url,
+            data=body,
+            headers={"Content-Type": content_type},
+            method="POST",
+        )
         with urllib.request.urlopen(request, timeout=10) as response:
             raw = response.read()
+    except ValueError:
+        raise NotifierError("通知请求失败: URL 非法") from None
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
-        raise NotifierError(f"通知请求失败: {exc}") from exc
+        reason = getattr(exc, "reason", None) or type(exc).__name__
+        raise NotifierError(f"通知请求失败: {reason}") from None
 
     try:
         result = json.loads(raw.decode("utf-8"))

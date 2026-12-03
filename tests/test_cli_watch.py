@@ -102,6 +102,33 @@ class WatchLoopTests(unittest.TestCase):
             self.assertEqual(code, 0)
             self.assertEqual(len(notifier.events), 1)
 
+    def test_state_save_failure_does_not_crash(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state = WatchState()
+            notifier = FakeNotifier()
+            options = WatchOptions(
+                platform="mornai",
+                kinds=("cloud",),
+                gpu_patterns=(),
+                min_free=1,
+                interval=30,
+                jitter=0,
+                once=True,
+                quiet=True,
+                state_path=Path(tmp),
+            )
+            err = io.StringIO()
+            with redirect_stderr(err):
+                code = run_watch(
+                    FakeAdapter([[make_offer("X", 1)]]),
+                    notifier,
+                    state,
+                    options,
+                )
+            self.assertEqual(code, 0)
+            self.assertEqual([e.kind for e in notifier.events], ["available"])
+            self.assertIn("状态保存失败", err.getvalue())
+
     def test_failure_does_not_update_inventory(self):
         with tempfile.TemporaryDirectory() as tmp:
             state = WatchState()
@@ -198,6 +225,26 @@ class CliWatchTests(unittest.TestCase):
             )
             self.assertEqual(code, 2)
             self.assertIn("CLOUDGPU_WECOM_WEBHOOK", err)
+
+    def test_json_with_terminal_notify_keeps_stdout_valid(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            code, out, err = run_cli(
+                [
+                    "watch", "--once", "--json", "--notify", "terminal",
+                    "--state-file", str(Path(tmp) / "s.json"),
+                ],
+                adapter=FakeAdapter([[make_offer("X", 1)]]),
+                state=WatchState(),
+                env={},
+                sleeper=lambda seconds: None,
+            )
+            self.assertEqual(code, 0)
+            payload = json.loads(out)
+            self.assertEqual(
+                [event["kind"] for event in payload["events"]],
+                ["available"],
+            )
+            self.assertIn("[available]", err)
 
     def test_json_without_once_returns_two(self):
         code, _, err = run_cli(

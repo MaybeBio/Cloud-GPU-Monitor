@@ -210,6 +210,8 @@ def _available_body(offer: GpuOffer, checked_at: str) -> str:
     ]
     if offer.url:
         lines.append(offer.url)
+    if offer.platform == "mornai":
+        lines.append("晨涧云仅提供全平台空闲计数，非同机卡数")
     return "\n".join(lines)
 
 
@@ -291,7 +293,10 @@ def run_watch(
                     )
                 )
 
-            state.save(options.state_path)
+            try:
+                state.save(options.state_path)
+            except OSError as exc:
+                print(f"状态保存失败: {exc}", file=sys.stderr)
 
             for event in events:
                 try:

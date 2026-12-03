@@ -110,6 +110,14 @@ class WeChatNotifierTests(unittest.TestCase):
                 "tok", post=lambda *a: {"code": 500}
             ).send(AlertEvent("available", "t", "b"))
 
+    def test_malformed_webhook_url_does_not_leak_secret(self):
+        with self.assertRaises(NotifierError) as ctx:
+            WeComNotifier(
+                "https//qyapi.weixin.qq.com/cgi-bin/webhook/send"
+                "?key=REALSECRET"
+            ).send(AlertEvent("available", "t", "b"))
+        self.assertNotIn("REALSECRET", str(ctx.exception))
+
     def test_missing_env_raises_config_error_with_variable_name(self):
         with self.assertRaises(NotifierConfigError) as ctx:
             build_notifiers(["wecom"], env={})

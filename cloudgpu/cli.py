@@ -234,6 +234,7 @@ def _run_watch_command(
         ]
 
     resolved_env = os.environ if env is None else env
+    terminal_stream = sys.stderr if args.json else sys.stdout
     try:
         if notifiers is not None:
             active_notifier = CompositeNotifier(notifiers)
@@ -242,7 +243,7 @@ def _run_watch_command(
                 build_notifiers(
                     names,
                     env=resolved_env,
-                    stream=sys.stdout,
+                    stream=terminal_stream,
                 )
             )
     except NotifierConfigError as exc:
