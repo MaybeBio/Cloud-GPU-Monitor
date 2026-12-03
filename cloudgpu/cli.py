@@ -2,12 +2,20 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
+from pathlib import Path
 from typing import Optional, Sequence
 
 from cloudgpu.adapters.mornai import MornAIAdapter
 from cloudgpu.errors import AdapterError
 from cloudgpu.models import GpuOffer, filter_offers
+from cloudgpu.notify import (
+    CompositeNotifier,
+    NotifierConfigError,
+    build_notifiers,
+)
+from cloudgpu.watch import WatchOptions, WatchState, run_watch
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -48,17 +56,109 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="输出 JSON 而不是文本表格",
     )
+
+    watch = subparsers.add_parser(
+        "watch",
+        help="持续轮询并在有卡时提醒",
+    )
+    watch.add_argument(
+        "--platform",
+        choices=("mornai",),
+        default="mornai",
+        help="平台（目前只有 mornai）",
+    )
+    watch.add_argument(
+        "--kind",
+        choices=("cloud", "container", "both"),
+        default="cloud",
+        help="云主机、云容器或两者（默认 cloud）",
+    )
+    watch.add_argument(
+        "--gpu",
+        action="append",
+        default=[],
+        metavar="TEXT",
+        help="型号子串，可重复；如 4090、A100",
+    )
+    watch.add_argument(
+        "--min-free",
+        type=int,
+        default=1,
+        metavar="N",
+        help="最少空闲卡数（默认 1，必须 >= 1）",
+    )
+    watch.add_argument(
+        "--interval",
+        type=float,
+        default=30.0,
+        metavar="SECONDS",
+        help="轮询间隔秒数（默认 30，最低 5）",
+    )
+    watch.add_argument(
+        "--jitter",
+        type=float,
+        default=5.0,
+        metavar="SECONDS",
+        help="每轮额外随机抖动上限（默认 5）",
+    )
+    watch.add_argument(
+        "--notify",
+        default=None,
+        metavar="CHANNELS",
+        help="逗号分隔：terminal,desktop,serverchan,pushplus,wxpusher,wecom",
+    )
+    watch.add_argument(
+        "--state-file",
+        default=None,
+        metavar="PATH",
+        help="状态文件（默认 ~/.cloudgpu/state.json）",
+    )
+    watch.add_argument(
+        "--once",
+        action="store_true",
+        help="只检查一轮，适合 cron",
+    )
+    watch.add_argument(
+        "--quiet",
+        action="store_true",
+        help="不打印每轮摘要",
+    )
+    watch.add_argument(
+        "--json",
+        action="store_true",
+        help="与 --once 一起使用，输出本轮事件和状态",
+    )
     return parser
 
 
 def main(
     argv: Optional[list[str]] = None,
     adapter=None,
+    notifiers=None,
+    state=None,
+    sleeper=None,
+    clock=None,
+    random_func=None,
+    env=None,
 ) -> int:
     args = build_parser().parse_args(argv)
-    if args.command != "mornai":
-        return 2
+    if args.command == "mornai":
+        return _run_mornai(args, adapter)
+    if args.command == "watch":
+        return _run_watch_command(
+            args,
+            adapter=adapter,
+            notifiers=notifiers,
+            state=state,
+            sleeper=sleeper,
+            clock=clock,
+            random_func=random_func,
+            env=env,
+        )
+    return 2
 
+
+def _run_mornai(args, adapter=None) -> int:
     active = adapter or MornAIAdapter()
     min_free = (
         0
@@ -98,6 +198,97 @@ def main(
     else:
         _print_offers(offers)
     return 0
+
+
+def _run_watch_command(
+    args,
+    *,
+    adapter=None,
+    notifiers=None,
+    state=None,
+    sleeper=None,
+    clock=None,
+    random_func=None,
+    env=None,
+) -> int:
+    if args.interval < 5:
+        print("错误: --interval 不能小于 5 秒", file=sys.stderr)
+        return 2
+    if args.jitter < 0:
+        print("错误: --jitter 不能为负数", file=sys.stderr)
+        return 2
+    if args.min_free < 1:
+        print("错误: --min-free 不能小于 1", file=sys.stderr)
+        return 2
+    if args.json and not args.once:
+        print("错误: --json 只能与 --once 一起使用", file=sys.stderr)
+        return 2
+
+    if args.notify is None:
+        names = [] if args.json else ["terminal"]
+    else:
+        names = [
+            name.strip()
+            for name in args.notify.split(",")
+            if name.strip()
+        ]
+
+    resolved_env = os.environ if env is None else env
+    try:
+        if notifiers is not None:
+            active_notifier = CompositeNotifier(notifiers)
+        else:
+            active_notifier = CompositeNotifier(
+                build_notifiers(
+                    names,
+                    env=resolved_env,
+                    stream=sys.stdout,
+                )
+            )
+    except NotifierConfigError as exc:
+        print(f"错误: {exc}", file=sys.stderr)
+        return 2
+
+    state_path = (
+        Path(args.state_file).expanduser()
+        if args.state_file
+        else default_state_path()
+    )
+    active_state = state if state is not None else WatchState.load(state_path)
+    kinds = ("cloud", "container") if args.kind == "both" else (args.kind,)
+    options = WatchOptions(
+        platform=args.platform,
+        kinds=kinds,
+        gpu_patterns=tuple(args.gpu),
+        min_free=args.min_free,
+        interval=args.interval,
+        jitter=args.jitter,
+        once=args.once,
+        quiet=args.quiet or args.json,
+        state_path=state_path,
+        json_output=args.json,
+    )
+
+    try:
+        return run_watch(
+            adapter or MornAIAdapter(),
+            active_notifier,
+            active_state,
+            options,
+            sleeper=sleeper,
+            clock=clock,
+            random_func=random_func,
+        )
+    except ValueError as exc:
+        print(f"错误: {exc}", file=sys.stderr)
+        return 2
+
+
+def default_state_path() -> Path:
+    override = os.environ.get("CLOUDGPU_STATE_FILE")
+    if override:
+        return Path(override).expanduser()
+    return Path.home() / ".cloudgpu" / "state.json"
 
 
 def _print_offers(offers: Sequence[GpuOffer]) -> None:
