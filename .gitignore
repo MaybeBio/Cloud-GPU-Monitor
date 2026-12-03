@@ -1,0 +1,18 @@
+# 参考仓库，不纳入本项目
+Rent_Platforms/
+
+# AI 协作文档与工作流，不提交
+CLAUDE.md
+docs/superpowers/
+.superpowers/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# 本地凭据
+.env
+.env.*
