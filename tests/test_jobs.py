@@ -1,0 +1,301 @@
+import unittest
+
+from cloudgpu.adapters.autodl import AutoDLGpu, AutoDLRegion
+from cloudgpu.config import AppConfig, TargetConfig
+from cloudgpu.errors import AuthRequiredError
+from cloudgpu.jobs import build_jobs
+
+
+class RecordingNotifier:
+    def __init__(self, names):
+        self.names = tuple(names)
+        self.events = []
+
+    def send(self, event):
+        self.events.append(event)
+
+
+class FakeMornAI:
+    platform = "mornai"
+
+    def __init__(self):
+        self.calls = []
+
+    def list_offers(self, *, kind=None):
+        self.calls.append(kind)
+        return []
+
+
+class FakeAutoDL:
+    platform = "autodl"
+
+    def __init__(self, error=None):
+        self.error = error
+        self.calls = []
+        self.token_calls = 0
+
+    def require_token(self):
+        self.token_calls += 1
+        if self.error == "token":
+            raise AuthRequiredError("缺少 AutoDL token。autodl.token")
+        return "tok"
+
+    def list_models(self):
+        return [
+            AutoDLGpu("RTX 4090D", 24, None, None, None, None)
+        ]
+
+    def list_regions(self):
+        return [
+            AutoDLRegion(
+                "bj-B1", "北京B区", "beijingDC2", "all", "all", None
+            )
+        ]
+
+    def list_offers(self, *, kind=None, regions=None, models=None):
+        self.calls.append(
+            ("offers", kind, tuple(regions or ()), tuple(models or ()))
+        )
+        return []
+
+    def list_machines(self, *, region, gpu_model, min_idle=1):
+        self.calls.append(("machines", region, gpu_model, min_idle))
+        return []
+
+
+class FakeGpuShare:
+    platform = "gpushare"
+
+    def __init__(self):
+        self.calls = []
+        self.model_calls = 0
+        self.region_calls = 0
+
+    def require_token(self):
+        return "tok"
+
+    def list_models(self):
+        self.model_calls += 1
+        return [{"name": "NVIDIA RTX 4090", "count": 1, "min_price": 2.5}]
+
+    def list_regions(self):
+        self.region_calls += 1
+        return [{"name": "西北", "count": 1}]
+
+    def list_machines(self, **kwargs):
+        self.calls.append(("machines", kwargs))
+        return []
+
+
+def target(name, platform, notify=None, **options):
+    options.setdefault("min_free", 1)
+    return TargetConfig(name, platform, options, notify)
+
+
+def config(targets, platforms=None, notify=("terminal",)):
+    return AppConfig(
+        interval=30,
+        jitter=5,
+        state_file="~/.cloudgpu/state.json",
+        notify=notify,
+        platforms=platforms or {},
+        targets=tuple(targets),
+    )
+
+
+class BuildJobsTests(unittest.TestCase):
+    def make_jobs(self, targets, platforms=None, adapters=None):
+        built = []
+
+        def builder(names):
+            notifier = RecordingNotifier(names)
+            built.append(notifier)
+            return notifier
+
+        jobs = build_jobs(
+            config(targets, platforms),
+            adapters=adapters
+            or {
+                "mornai": FakeMornAI(),
+                "autodl": FakeAutoDL(),
+                "gpushare": FakeGpuShare(),
+            },
+            notifier_builder=builder,
+        )
+        return jobs, built
+
+    def test_builds_four_jobs(self):
+        auto = FakeAutoDL()
+        gs = FakeGpuShare()
+        jobs, _ = self.make_jobs(
+            [
+                target(
+                    "mornai-4090",
+                    "mornai",
+                    kind="both",
+                    gpu=("4090",),
+                ),
+                target(
+                    "autodl-region",
+                    "autodl",
+                    scope="region",
+                    regions=("北京B区",),
+                    gpu=("4090",),
+                ),
+                target(
+                    "autodl-machine",
+                    "autodl",
+                    scope="machine",
+                    regions=("北京B区",),
+                    gpu=("RTX 4090D",),
+                ),
+                target(
+                    "gpushare-4090",
+                    "gpushare",
+                    gpu="4090",
+                    region="西北",
+                    max_price=3.0,
+                    min_vram=40,
+                    min_ram=16,
+                    min_cuda="12.4",
+                ),
+            ],
+            adapters={"mornai": FakeMornAI(), "autodl": auto, "gpushare": gs},
+        )
+        self.assertEqual(
+            [job.name for job in jobs],
+            [
+                "mornai-4090",
+                "autodl-region",
+                "autodl-machine",
+                "gpushare-4090",
+            ],
+        )
+        self.assertEqual(jobs[0].kinds, ("cloud", "container"))
+        self.assertEqual(jobs[1].kinds, ("region",))
+        self.assertIn("autodl|region|北京B区|", jobs[1].reset_prefixes)
+        self.assertEqual(
+            jobs[2].reset_prefixes,
+            ("autodl|machine|北京B区|RTX 4090D|",),
+        )
+        self.assertEqual(jobs[3].kinds, ("machine",))
+        self.assertEqual(
+            jobs[3].reset_prefixes,
+            ("gpushare|machine|西北|NVIDIA RTX 4090|",),
+        )
+
+    def test_fetch_closures_use_filters(self):
+        auto = FakeAutoDL()
+        gs = FakeGpuShare()
+        jobs, _ = self.make_jobs(
+            [
+                target("m", "mornai", kind="cloud", gpu=("4090",)),
+                target(
+                    "ar",
+                    "autodl",
+                    scope="region",
+                    regions=("北京B区",),
+                    gpu=("4090",),
+                ),
+                target(
+                    "am",
+                    "autodl",
+                    scope="machine",
+                    regions=("北京B区",),
+                    gpu=("RTX 4090D",),
+                ),
+                target(
+                    "g",
+                    "gpushare",
+                    gpu="4090",
+                    region="西北",
+                    max_price=3.0,
+                ),
+            ],
+            adapters={
+                "mornai": FakeMornAI(),
+                "autodl": auto,
+                "gpushare": gs,
+            },
+        )
+        jobs[0].fetch_offers("cloud")
+        jobs[1].fetch_offers("region")
+        jobs[2].fetch_offers("machine")
+        jobs[3].fetch_offers("machine")
+        self.assertIn(
+            ("offers", "region", ("北京B区",), ("4090",)), auto.calls
+        )
+        self.assertIn(("machines", "北京B区", "RTX 4090D", 1), auto.calls)
+        self.assertEqual(gs.calls[0][1]["gpu_model"], "4090")
+        self.assertEqual(gs.calls[0][1]["region"], "西北")
+        self.assertEqual(gs.calls[0][1]["max_price"], 3.0)
+
+    def test_target_notify_override(self):
+        jobs, built = self.make_jobs(
+            [
+                target("a", "mornai", gpu=("4090",)),
+                target(
+                    "b", "mornai", notify=("terminal", "wecom"),
+                    gpu=("4090",),
+                ),
+            ]
+        )
+        self.assertEqual(built[0].names, ("terminal",))
+        self.assertEqual(built[1].names, ("terminal", "wecom"))
+
+    def test_missing_token_raises(self):
+        with self.assertRaises(AuthRequiredError):
+            self.make_jobs(
+                [target("a", "autodl", scope="region", gpu=("4090",))],
+                adapters={"autodl": FakeAutoDL(error="token")},
+            )
+
+    def test_unknown_model_or_region_raises(self):
+        with self.assertRaises(ValueError):
+            self.make_jobs(
+                [
+                    target(
+                        "a", "autodl", scope="machine",
+                        regions=("北京B区",), gpu=("不存在",),
+                    )
+                ],
+                adapters={"autodl": FakeAutoDL()},
+            )
+        with self.assertRaises(ValueError):
+            self.make_jobs(
+                [
+                    target(
+                        "a", "autodl", scope="machine",
+                        regions=("不存在",), gpu=("RTX 4090D",),
+                    )
+                ],
+                adapters={"autodl": FakeAutoDL()},
+            )
+        with self.assertRaises(ValueError):
+            self.make_jobs(
+                [target("g", "gpushare", gpu="不存在")],
+                adapters={"gpushare": FakeGpuShare()},
+            )
+
+    def test_adapter_reused_for_same_platform(self):
+        auto = FakeAutoDL()
+        self.make_jobs(
+            [
+                target("a", "autodl", scope="region", gpu=("4090",)),
+                target("b", "autodl", scope="region", gpu=("4090",)),
+            ],
+            adapters={"autodl": auto},
+        )
+        self.assertEqual(auto.token_calls, 1)
+
+    def test_gpushare_no_filter_skips_catalog_scans(self):
+        gs = FakeGpuShare()
+        jobs, _ = self.make_jobs(
+            [target("g", "gpushare")],
+            adapters={"gpushare": gs},
+        )
+        self.assertEqual(gs.model_calls, 0)
+        self.assertEqual(gs.region_calls, 0)
+        self.assertEqual(
+            jobs[0].reset_prefixes, ("gpushare|machine|",)
+        )

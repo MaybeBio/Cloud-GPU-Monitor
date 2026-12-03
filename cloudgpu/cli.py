@@ -14,11 +14,14 @@ from cloudgpu.adapters.gpushare import (
     is_valid_cuda_version,
 )
 from cloudgpu.adapters.mornai import MornAIAdapter
+from cloudgpu.config import ConfigError, load_config
 from cloudgpu.errors import (
     AdapterError,
     AuthFailedError,
     AuthRequiredError,
 )
+from cloudgpu.jobs import build_jobs
+from cloudgpu.lock import FileLock, LockError
 from cloudgpu.models import GpuOffer, filter_offers
 from cloudgpu.notify import (
     CompositeNotifier,
@@ -26,10 +29,12 @@ from cloudgpu.notify import (
     build_notifiers,
 )
 from cloudgpu.watch import (
+    SchedulerOptions,
     WatchOptions,
     WatchState,
     _credential_hint,
     run_watch,
+    run_watch_jobs,
 )
 
 
@@ -77,10 +82,16 @@ def build_parser() -> argparse.ArgumentParser:
         help="持续轮询并在有卡时提醒",
     )
     watch.add_argument(
+        "--config",
+        default=None,
+        metavar="PATH",
+        help="JSON 配置文件，多平台模式",
+    )
+    watch.add_argument(
         "--platform",
         choices=("mornai", "autodl", "gpushare"),
-        default="mornai",
-        help="平台（mornai、autodl 或 gpushare）",
+        default=None,
+        help="单平台模式：mornai、autodl 或 gpushare",
     )
     watch.add_argument(
         "--kind",
@@ -117,7 +128,7 @@ def build_parser() -> argparse.ArgumentParser:
     watch.add_argument(
         "--min-free",
         type=int,
-        default=1,
+        default=None,
         metavar="N",
         help="最少空闲卡数（默认 1，必须 >= 1）",
     )
@@ -150,14 +161,14 @@ def build_parser() -> argparse.ArgumentParser:
     watch.add_argument(
         "--interval",
         type=float,
-        default=30.0,
+        default=None,
         metavar="SECONDS",
         help="轮询间隔秒数（默认 30，最低 5）",
     )
     watch.add_argument(
         "--jitter",
         type=float,
-        default=5.0,
+        default=None,
         metavar="SECONDS",
         help="每轮额外随机抖动上限（默认 5）",
     )
@@ -278,6 +289,7 @@ def build_parser() -> argparse.ArgumentParser:
 def main(
     argv: Optional[list[str]] = None,
     adapter=None,
+    adapters=None,
     notifiers=None,
     state=None,
     sleeper=None,
@@ -292,6 +304,7 @@ def main(
         return _run_watch_command(
             args,
             adapter=adapter,
+            adapters=adapters,
             notifiers=notifiers,
             state=state,
             sleeper=sleeper,
@@ -348,10 +361,130 @@ def _run_mornai(args, adapter=None) -> int:
     return 0
 
 
+def _run_config_watch(
+    args,
+    *,
+    adapters=None,
+    state=None,
+    sleeper=None,
+    clock=None,
+    random_func=None,
+    env=None,
+) -> int:
+    if (
+        args.platform is not None
+        or args.kind is not None
+        or args.scope is not None
+        or args.region
+        or args.gpu
+        or args.token_file is not None
+        or args.min_free is not None
+        or args.interval is not None
+        or args.jitter is not None
+        or args.max_price is not None
+        or args.min_vram is not None
+        or args.min_ram is not None
+        or args.min_cuda is not None
+    ):
+        print(
+            "错误: --config 不能与单平台目标参数混用",
+            file=sys.stderr,
+        )
+        return 2
+
+    try:
+        config = load_config(args.config)
+    except ConfigError as exc:
+        print(f"错误: {exc}", file=sys.stderr)
+        return 2
+
+    state_path = (
+        Path(args.state_file).expanduser()
+        if args.state_file
+        else Path(config.state_file).expanduser()
+    )
+    lock = FileLock(Path(str(state_path) + ".lock"))
+    try:
+        try:
+            lock.acquire()
+        except LockError as exc:
+            print(f"错误: {exc}", file=sys.stderr)
+            return 3
+
+        active_state = (
+            state if state is not None else WatchState.load(state_path)
+        )
+        override = None
+        if args.notify is not None:
+            override = tuple(
+                name.strip()
+                for name in args.notify.split(",")
+                if name.strip()
+            )
+        elif args.json:
+            override = ()
+
+        resolved_env = os.environ if env is None else env
+        terminal_stream = sys.stderr if args.json else sys.stdout
+
+        def notifier_builder(names):
+            return CompositeNotifier(
+                build_notifiers(
+                    names,
+                    env=resolved_env,
+                    stream=terminal_stream,
+                )
+            )
+
+        try:
+            jobs = build_jobs(
+                config,
+                adapters=adapters,
+                env=resolved_env,
+                notify_override=override,
+                notifier_builder=notifier_builder,
+            )
+        except AuthRequiredError as exc:
+            print(f"错误: {exc}", file=sys.stderr)
+            return 2
+        except NotifierConfigError as exc:
+            print(f"错误: {exc}", file=sys.stderr)
+            return 2
+        except AuthFailedError as exc:
+            print(f"错误: {exc}", file=sys.stderr)
+            return 3
+        except AdapterError as exc:
+            print(f"错误: {exc}", file=sys.stderr)
+            return 3
+        except ValueError as exc:
+            print(f"错误: {exc}", file=sys.stderr)
+            return 2
+
+        options = SchedulerOptions(
+            interval=config.interval,
+            jitter=config.jitter,
+            once=args.once,
+            quiet=args.quiet or args.json,
+            state_path=state_path,
+            json_output=args.json,
+        )
+        return run_watch_jobs(
+            jobs,
+            active_state,
+            options,
+            sleeper=sleeper,
+            clock=clock,
+            random_func=random_func,
+        )
+    finally:
+        lock.release()
+
+
 def _run_watch_command(
     args,
     *,
     adapter=None,
+    adapters=None,
     notifiers=None,
     state=None,
     sleeper=None,
@@ -359,6 +492,25 @@ def _run_watch_command(
     random_func=None,
     env=None,
 ) -> int:
+    if args.json and not args.once:
+        print("错误: --json 只能与 --once 一起使用", file=sys.stderr)
+        return 2
+
+    if args.config:
+        return _run_config_watch(
+            args,
+            adapters=adapters,
+            state=state,
+            sleeper=sleeper,
+            clock=clock,
+            random_func=random_func,
+            env=env,
+        )
+
+    args.interval = 30.0 if args.interval is None else args.interval
+    args.jitter = 5.0 if args.jitter is None else args.jitter
+    args.min_free = 1 if args.min_free is None else args.min_free
+
     if args.interval < 5:
         print("错误: --interval 不能小于 5 秒", file=sys.stderr)
         return 2
@@ -368,9 +520,8 @@ def _run_watch_command(
     if args.min_free < 1:
         print("错误: --min-free 不能小于 1", file=sys.stderr)
         return 2
-    if args.json and not args.once:
-        print("错误: --json 只能与 --once 一起使用", file=sys.stderr)
-        return 2
+
+    args.platform = args.platform or "mornai"
 
     if args.notify is None:
         names = [] if args.json else ["terminal"]
@@ -403,6 +554,40 @@ def _run_watch_command(
         if args.state_file
         else default_state_path()
     )
+    lock = FileLock(Path(str(state_path) + ".lock"))
+    try:
+        lock.acquire()
+    except LockError as exc:
+        print(f"错误: {exc}", file=sys.stderr)
+        return 3
+    try:
+        return _run_single_watch(
+            args,
+            adapter=adapter,
+            active_notifier=active_notifier,
+            state=state,
+            state_path=state_path,
+            sleeper=sleeper,
+            clock=clock,
+            random_func=random_func,
+            resolved_env=resolved_env,
+        )
+    finally:
+        lock.release()
+
+
+def _run_single_watch(
+    args,
+    *,
+    adapter=None,
+    active_notifier=None,
+    state=None,
+    state_path=None,
+    sleeper=None,
+    clock=None,
+    random_func=None,
+    resolved_env=None,
+) -> int:
     active_state = state if state is not None else WatchState.load(state_path)
     fetch_offers = None
     reset_prefixes = ()

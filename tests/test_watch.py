@@ -219,6 +219,71 @@ class FailureTests(unittest.TestCase):
         self.assertIn("监控失效", events[0].title)
         self.assertNotIn("凭据", events[0].body)
 
+    def test_failure_scope_isolated(self):
+        state = WatchState()
+        first = evaluate_failure(
+            "autodl",
+            "region",
+            AdapterError("a"),
+            state,
+            "t",
+            scope="job-a",
+        )
+        second = evaluate_failure(
+            "autodl",
+            "region",
+            AdapterError("b"),
+            state,
+            "t",
+            scope="job-b",
+        )
+        self.assertEqual([e.kind for e in first], ["failure"])
+        self.assertEqual([e.kind for e in second], ["failure"])
+        self.assertEqual(
+            evaluate_failure(
+                "autodl",
+                "region",
+                AdapterError("a"),
+                state,
+                "t",
+                scope="job-a",
+            ),
+            [],
+        )
+        self.assertIn("autodl|region|job-a", state.failures)
+        self.assertIn("autodl|region|job-b", state.failures)
+
+    def test_failure_scope_recovery_isolated(self):
+        state = WatchState()
+        evaluate_failure(
+            "autodl", "region", AdapterError("a"), state, "t",
+            scope="job-a",
+        )
+        evaluate_failure(
+            "autodl", "region", AdapterError("b"), state, "t",
+            scope="job-b",
+        )
+        recovered = evaluate_success(
+            [],
+            state,
+            platform="autodl",
+            kinds=("region",),
+            gpu_patterns=(),
+            min_free=1,
+            checked_at="t",
+            failure_scope="job-a",
+        )
+        self.assertEqual([e.kind for e in recovered], ["recovery"])
+        self.assertFalse(state.failures["autodl|region|job-a"])
+        self.assertTrue(state.failures["autodl|region|job-b"])
+
+    def test_legacy_failure_key_without_scope(self):
+        state = WatchState()
+        evaluate_failure(
+            "autodl", "region", AdapterError("x"), state, "t"
+        )
+        self.assertIn("autodl|region", state.failures)
+
     def test_failure_does_not_clear_inventory(self):
         state = WatchState()
         evaluate_success(

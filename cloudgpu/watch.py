@@ -9,7 +9,7 @@ import time
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Optional, Sequence
+from typing import Callable, Optional, Sequence
 
 from cloudgpu.errors import (
     AdapterError,
@@ -45,8 +45,10 @@ class WatchState:
         )
 
     @staticmethod
-    def failure_key(platform: str, kind: str) -> str:
-        return f"{platform}|{kind}"
+    def failure_key(platform: str, kind: str, scope=None) -> str:
+        if scope is None:
+            return f"{platform}|{kind}"
+        return f"{platform}|{kind}|{scope}"
 
     @classmethod
     def load(cls, path, warn=None) -> "WatchState":
@@ -132,11 +134,12 @@ def evaluate_success(
     min_free: int,
     checked_at: str,
     reset_prefixes: Sequence[str] = (),
+    failure_scope=None,
 ) -> list[AlertEvent]:
     events = []
 
     for kind in kinds:
-        key = state.failure_key(platform, kind)
+        key = state.failure_key(platform, kind, failure_scope)
         if state.failures.get(key):
             state.failures[key] = False
             events.append(
@@ -209,8 +212,9 @@ def evaluate_failure(
     state: WatchState,
     checked_at: str,
     credential_hint=None,
+    scope=None,
 ) -> list[AlertEvent]:
-    key = state.failure_key(platform, kind)
+    key = state.failure_key(platform, kind, scope)
     if state.failures.get(key):
         return []
     state.failures[key] = True
@@ -328,6 +332,29 @@ class WatchOptions:
     json_output: bool = False
     reset_prefixes: tuple = ()
     credential_hint: str = ""
+
+
+@dataclass
+class WatchJob:
+    name: str
+    platform: str
+    kinds: tuple
+    gpu_patterns: tuple
+    min_free: int
+    fetch_offers: Callable
+    reset_prefixes: tuple = ()
+    credential_hint: str = ""
+    notifier: object = None
+
+
+@dataclass
+class SchedulerOptions:
+    interval: float
+    jitter: float
+    once: bool
+    quiet: bool
+    state_path: Path
+    json_output: bool = False
 
 
 def run_watch(
@@ -473,3 +500,150 @@ def _format_time(value: datetime) -> str:
     if value.tzinfo is None:
         value = value.replace(tzinfo=timezone.utc)
     return value.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def run_watch_jobs(
+    jobs,
+    state: WatchState,
+    options: SchedulerOptions,
+    *,
+    sleeper=None,
+    clock=None,
+    random_func=None,
+    max_cycles=None,
+    stream=None,
+) -> int:
+    if options.interval < 5:
+        raise ValueError("interval 不能小于 5 秒")
+    if options.jitter < 0:
+        raise ValueError("jitter 不能为负数")
+
+    sleeper = sleeper or time.sleep
+    clock = clock or (lambda: datetime.now(timezone.utc))
+    random_func = random_func or random.uniform
+    output = stream or sys.stdout
+    auth_hints = set()
+    cycles = 0
+
+    try:
+        while True:
+            cycles += 1
+            now = clock()
+            checked_at = _format_time(now)
+            job_results = []
+            any_ok = False
+
+            for job in jobs:
+                offers = []
+                ok_kinds = []
+                failed_kinds = []
+                events = []
+
+                for kind in job.kinds:
+                    try:
+                        offers.extend(job.fetch_offers(kind))
+                        ok_kinds.append(kind)
+                    except (AdapterError, ValueError) as exc:
+                        failed_kinds.append(kind)
+                        events.extend(
+                            evaluate_failure(
+                                job.platform,
+                                kind,
+                                exc,
+                                state,
+                                checked_at,
+                                credential_hint=(
+                                    job.credential_hint or None
+                                ),
+                                scope=job.name,
+                            )
+                        )
+                        hint_key = (job.name, kind)
+                        if isinstance(
+                            exc, (AuthFailedError, AuthRequiredError)
+                        ) and hint_key not in auth_hints:
+                            hint = (
+                                job.credential_hint
+                                or _credential_hint(job.platform)
+                            )
+                            print(f"提醒: {hint}", file=sys.stderr)
+                            auth_hints.add(hint_key)
+
+                if ok_kinds:
+                    events.extend(
+                        evaluate_success(
+                            offers,
+                            state,
+                            platform=job.platform,
+                            kinds=tuple(ok_kinds),
+                            gpu_patterns=job.gpu_patterns,
+                            min_free=job.min_free,
+                            checked_at=checked_at,
+                            reset_prefixes=job.reset_prefixes,
+                            failure_scope=job.name,
+                        )
+                    )
+                    for kind in ok_kinds:
+                        auth_hints.discard((job.name, kind))
+                    any_ok = True
+
+                for event in events:
+                    if job.notifier is None:
+                        continue
+                    try:
+                        job.notifier.send(event)
+                    except Exception as exc:
+                        print(
+                            f"通知失败: {exc}", file=sys.stderr
+                        )
+
+                matched = filter_offers(
+                    offers,
+                    job.gpu_patterns,
+                    job.min_free,
+                )
+                job_results.append(
+                    {
+                        "name": job.name,
+                        "platform": job.platform,
+                        "events": [
+                            asdict(event) for event in events
+                        ],
+                        "matched": len(matched),
+                    }
+                )
+                if not options.quiet:
+                    line = (
+                        f"[{now.strftime('%H:%M:%S')}] {job.name} "
+                        f"检查完成，有卡 {len(matched)} 个"
+                    )
+                    if failed_kinds:
+                        line += f"，失败 {','.join(failed_kinds)}"
+                    print(line, file=output)
+
+            try:
+                state.save(options.state_path)
+            except OSError as exc:
+                print(f"状态保存失败: {exc}", file=sys.stderr)
+
+            if options.once:
+                if options.json_output:
+                    print(
+                        json.dumps(
+                            {
+                                "jobs": job_results,
+                                "inventory": state.inventory,
+                                "failures": state.failures,
+                            },
+                            ensure_ascii=False,
+                        ),
+                        file=output,
+                    )
+                return 0 if any_ok else 3
+
+            if max_cycles is not None and cycles >= max_cycles:
+                return 0
+
+            sleeper(options.interval + random_func(0, options.jitter))
+    except KeyboardInterrupt:
+        return 0

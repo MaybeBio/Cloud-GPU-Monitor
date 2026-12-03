@@ -7,6 +7,7 @@ from pathlib import Path
 
 from cloudgpu.cli import main
 from cloudgpu.errors import AdapterError
+from cloudgpu.lock import FileLock
 from cloudgpu.models import GpuOffer
 from cloudgpu.watch import WatchOptions, WatchState, run_watch
 
@@ -191,6 +192,25 @@ class CliWatchTests(unittest.TestCase):
             self.assertIn("events", payload)
             self.assertIn("inventory", payload)
             self.assertIn("failures", payload)
+
+    def test_lock_busy_exit_three(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state_path = Path(tmp) / "state.json"
+            lock = FileLock(Path(str(state_path) + ".lock"))
+            lock.acquire()
+            try:
+                code, _, err = run_cli(
+                    [
+                        "watch", "--once", "--quiet",
+                        "--state-file", str(state_path),
+                    ],
+                    adapter=FakeAdapter([[make_offer("X", 1)]]),
+                    state=WatchState(),
+                )
+            finally:
+                lock.release()
+            self.assertEqual(code, 3)
+            self.assertIn("状态文件", err)
 
     def test_gpushare_flags_rejected_for_mornai(self):
         code, _, err = run_cli(

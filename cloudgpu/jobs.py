@@ -1,0 +1,268 @@
+from __future__ import annotations
+
+from cloudgpu.adapters.autodl import AutoDLAdapter
+from cloudgpu.adapters.gpushare import GpuShareAdapter
+from cloudgpu.adapters.mornai import MornAIAdapter
+from cloudgpu.notify import CompositeNotifier, build_notifiers
+from cloudgpu.watch import WatchJob, _credential_hint
+
+
+def build_jobs(
+    config,
+    *,
+    adapters=None,
+    notifier_builder=None,
+    env=None,
+    notify_override=None,
+) -> list:
+    adapters = dict(adapters or {})
+
+    def adapter_for(platform):
+        if platform not in adapters:
+            token_file = config.platforms.get(platform, {}).get(
+                "token_file"
+            )
+            if platform == "mornai":
+                adapters[platform] = MornAIAdapter()
+            elif platform == "autodl":
+                adapters[platform] = AutoDLAdapter(
+                    token_file=token_file, env=env
+                )
+            else:
+                adapters[platform] = GpuShareAdapter(
+                    token_file=token_file, env=env
+                )
+        return adapters[platform]
+
+    for platform in {target.platform for target in config.targets}:
+        adapter = adapter_for(platform)
+        if hasattr(adapter, "require_token"):
+            adapter.require_token()
+
+    if notifier_builder is None:
+
+        def notifier_builder(names):
+            return CompositeNotifier(
+                build_notifiers(names, env=env)
+            )
+
+    notifier_cache = {}
+
+    def notifier_for(names):
+        key = tuple(names)
+        if key not in notifier_cache:
+            notifier_cache[key] = notifier_builder(key)
+        return notifier_cache[key]
+
+    jobs = []
+    for target in config.targets:
+        names = (
+            notify_override
+            if notify_override is not None
+            else (target.notify or config.notify)
+        )
+        notifier = notifier_for(names)
+        adapter = adapter_for(target.platform)
+        token_file = config.platforms.get(
+            target.platform, {}
+        ).get("token_file")
+
+        if target.platform == "mornai":
+            job = _mornai_job(target, adapter, notifier)
+        elif target.platform == "autodl":
+            job = _autodl_job(
+                target, adapter, notifier, token_file
+            )
+        else:
+            job = _gpushare_job(
+                target, adapter, notifier, token_file
+            )
+        jobs.append(job)
+    return jobs
+
+
+def _mornai_job(target, adapter, notifier) -> WatchJob:
+    options = target.options
+    kind = options.get("kind", "cloud")
+    kinds = (
+        ("cloud", "container") if kind == "both" else (kind,)
+    )
+    gpu = tuple(options.get("gpu", ()))
+    return WatchJob(
+        name=target.name,
+        platform="mornai",
+        kinds=kinds,
+        gpu_patterns=gpu,
+        min_free=options["min_free"],
+        fetch_offers=lambda kind: adapter.list_offers(kind=kind),
+        notifier=notifier,
+    )
+
+
+def _autodl_job(target, adapter, notifier, token_file) -> WatchJob:
+    options = target.options
+    scope = options.get("scope", "region")
+    min_free = options["min_free"]
+    hint = _credential_hint("autodl", token_file=token_file)
+
+    if scope == "region":
+        regions = tuple(options.get("regions", ()))
+        gpu = tuple(options.get("gpu", ()))
+        reset_prefixes = _autodl_region_prefixes(adapter, regions)
+        return WatchJob(
+            name=target.name,
+            platform="autodl",
+            kinds=("region",),
+            gpu_patterns=gpu,
+            min_free=min_free,
+            fetch_offers=lambda kind: adapter.list_offers(
+                kind="region",
+                regions=regions,
+                models=gpu,
+            ),
+            reset_prefixes=reset_prefixes,
+            credential_hint=hint,
+            notifier=notifier,
+        )
+
+    regions = tuple(options.get("regions", ()))
+    gpu = tuple(options.get("gpu", ()))
+    if len(regions) != 1 or len(gpu) != 1:
+        raise ValueError(
+            f"{target.name} 机器级需要恰好一个地区和一个型号"
+        )
+    region = regions[0]
+    model = gpu[0]
+
+    models = adapter.list_models()
+    if model not in {item.name for item in models}:
+        raise ValueError(f"AutoDL 型号不存在: {model}")
+
+    known_regions = adapter.list_regions()
+    matches = [
+        item
+        for item in known_regions
+        if region
+        in (item.region_name, item.data_center, item.region_sign)
+    ]
+    if not matches:
+        raise ValueError(f"未找到匹配地区: {region}")
+
+    return WatchJob(
+        name=target.name,
+        platform="autodl",
+        kinds=("machine",),
+        gpu_patterns=(model,),
+        min_free=min_free,
+        fetch_offers=lambda kind: adapter.list_machines(
+            region=region,
+            gpu_model=model,
+            min_idle=min_free,
+        ),
+        reset_prefixes=(
+            f"autodl|machine|{matches[0].region_name}|{model}|",
+        ),
+        credential_hint=hint,
+        notifier=notifier,
+    )
+
+
+def _autodl_region_prefixes(adapter, regions) -> tuple:
+    if not regions:
+        return ("autodl|region|",)
+    known = adapter.list_regions()
+    names = {
+        item.region_name
+        for item in known
+        if any(
+            pattern
+            in (
+                item.region_name,
+                item.data_center,
+                item.region_sign,
+            )
+            for pattern in regions
+        )
+    }
+    if not names:
+        raise ValueError(
+            "未找到匹配地区: " + ", ".join(regions)
+        )
+    return tuple(
+        f"autodl|region|{name}|" for name in names
+    )
+
+
+def _gpushare_job(target, adapter, notifier, token_file) -> WatchJob:
+    options = target.options
+    gpu = options.get("gpu")
+    region = options.get("region")
+    min_free = options["min_free"]
+    reset_prefixes = _gpushare_prefixes(adapter, gpu, region)
+
+    return WatchJob(
+        name=target.name,
+        platform="gpushare",
+        kinds=("machine",),
+        gpu_patterns=(gpu,) if gpu else (),
+        min_free=min_free,
+        fetch_offers=lambda kind: adapter.list_machines(
+            gpu_model=gpu,
+            region=region,
+            min_free=min_free,
+            max_price=options.get("max_price"),
+            min_vram_gb=options.get("min_vram"),
+            min_ram_gb=options.get("min_ram"),
+            min_cuda=options.get("min_cuda"),
+        ),
+        reset_prefixes=reset_prefixes,
+        credential_hint=_credential_hint(
+            "gpushare", token_file=token_file
+        ),
+        notifier=notifier,
+    )
+
+
+def _gpushare_prefixes(adapter, gpu, region) -> tuple:
+    if not gpu and not region:
+        return ("gpushare|machine|",)
+
+    region_names = None
+    if region:
+        regions = adapter.list_regions()
+        region_names = [
+            item["name"]
+            for item in regions
+            if region.casefold() in item["name"].casefold()
+        ]
+        if not region_names:
+            raise ValueError(f"恒源云地区不存在: {region}")
+
+    model_names = None
+    if gpu:
+        models = adapter.list_models()
+        model_names = [
+            item["name"]
+            for item in models
+            if gpu.casefold() in item["name"].casefold()
+        ]
+        if not model_names:
+            raise ValueError(f"恒源云型号不存在: {gpu}")
+
+    if region_names is not None and model_names is None:
+        return tuple(
+            f"gpushare|machine|{name}|"
+            for name in region_names
+        )
+
+    if region_names is None:
+        regions = adapter.list_regions()
+        region_names = [item["name"] for item in regions]
+        if not region_names:
+            raise ValueError("恒源云没有可用地区")
+
+    return tuple(
+        f"gpushare|machine|{region_name}|{model}|"
+        for region_name in region_names
+        for model in model_names
+    )
