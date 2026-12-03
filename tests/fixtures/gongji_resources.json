@@ -1,0 +1,53 @@
+{
+  "code": "0000",
+  "data": {
+    "count": 2,
+    "results": [
+      {
+        "gpu_name": "4090",
+        "gpu_count": 1,
+        "gpu_memory": 24576,
+        "cpu_cores": 16,
+        "memory": 65536,
+        "device_name": "RTX 4090",
+        "regions": [
+          {
+            "region": "gd",
+            "region_name": "广东",
+            "inventory": 3,
+            "price": 800,
+            "discount_price": 700,
+            "mark": {"mark": "4090-gd"}
+          },
+          {
+            "region": "bj",
+            "region_name": "北京",
+            "inventory": 0,
+            "price": 900,
+            "discount_price": null,
+            "mark": {"mark": "4090-bj"}
+          }
+        ]
+      },
+      {
+        "gpu_name": "A100",
+        "gpu_count": 8,
+        "gpu_memory": 81920,
+        "cpu_cores": 128,
+        "memory": 1048576,
+        "device_name": "A100 80G",
+        "regions": [
+          {
+            "region": "bj",
+            "region_name": "北京",
+            "inventory": 2,
+            "price": 5000,
+            "discount_price": 4500,
+            "mark": {}
+          }
+        ]
+      }
+    ]
+  },
+  "message": ""
+}

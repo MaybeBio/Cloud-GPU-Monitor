@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Optional, Sequence
 
 from cloudgpu.adapters.autodl import AutoDLAdapter
+from cloudgpu.adapters.gongji import GongjiAdapter
 from cloudgpu.adapters.gpushare import (
     GpuShareAdapter,
     is_valid_cuda_version,
@@ -283,6 +284,42 @@ def build_parser() -> argparse.ArgumentParser:
     )
     gpushare_regions.add_argument("--json", action="store_true")
     gpushare_regions.add_argument("--token-file", default=None)
+
+    gongji = subparsers.add_parser(
+        "gongji", help="共绩算力只读查询"
+    )
+    gongji_sub = gongji.add_subparsers(
+        dest="gongji_command",
+        required=True,
+    )
+
+    gongji_resources = gongji_sub.add_parser(
+        "resources", help="GPU 资源"
+    )
+    gongji_resources.add_argument("--gpu", default=None)
+    gongji_resources.add_argument("--region", default=None)
+    gongji_resources.add_argument(
+        "--min-free", type=int, default=1, metavar="N"
+    )
+    gongji_resources.add_argument(
+        "--max-price", type=float, default=None, metavar="N"
+    )
+    gongji_resources.add_argument(
+        "--min-vram", type=float, default=None, metavar="N"
+    )
+    gongji_resources.add_argument(
+        "--min-ram", type=float, default=None, metavar="N"
+    )
+    gongji_resources.add_argument("--json", action="store_true")
+    gongji_resources.add_argument("--token-file", default=None)
+
+    gongji_models = gongji_sub.add_parser("models", help="型号目录")
+    gongji_models.add_argument("--json", action="store_true")
+    gongji_models.add_argument("--token-file", default=None)
+
+    gongji_regions = gongji_sub.add_parser("regions", help="地区目录")
+    gongji_regions.add_argument("--json", action="store_true")
+    gongji_regions.add_argument("--token-file", default=None)
     return parser
 
 
@@ -316,6 +353,8 @@ def main(
         return _run_autodl(args, adapter=adapter, env=env)
     if args.command == "gpushare":
         return _run_gpushare(args, adapter=adapter, env=env)
+    if args.command == "gongji":
+        return _run_gongji(args, adapter=adapter, env=env)
     return 2
 
 
@@ -1038,6 +1077,161 @@ def _run_autodl(args, *, adapter=None, env=None) -> int:
         print(f"错误: {exc}", file=sys.stderr)
         return 2
     return 0
+
+
+def _run_gongji(args, *, adapter=None, env=None) -> int:
+    resolved_env = os.environ if env is None else env
+    token_file = (
+        Path(args.token_file).expanduser()
+        if getattr(args, "token_file", None)
+        else None
+    )
+    active = adapter or GongjiAdapter(
+        token_file=token_file,
+        env=resolved_env,
+    )
+    command = args.gongji_command
+
+    try:
+        if hasattr(active, "require_token"):
+            active.require_token()
+
+        if command == "resources":
+            if args.min_free < 0:
+                print(
+                    "错误: --min-free 不能为负数",
+                    file=sys.stderr,
+                )
+                return 2
+            for name, value in (
+                ("max-price", args.max_price),
+                ("min-vram", args.min_vram),
+                ("min-ram", args.min_ram),
+            ):
+                if value is not None and value < 0:
+                    print(
+                        f"错误: --{name} 不能为负数",
+                        file=sys.stderr,
+                    )
+                    return 2
+            offers = active.list_resources(
+                gpu_model=args.gpu,
+                region=args.region,
+                min_free=args.min_free,
+                max_price=args.max_price,
+                min_vram_gb=args.min_vram,
+                min_ram_gb=args.min_ram,
+            )
+            if args.json:
+                print(
+                    json.dumps(
+                        {
+                            "platform": "gongji",
+                            "kind": "region",
+                            "offers": [
+                                offer.to_dict() for offer in offers
+                            ],
+                        },
+                        ensure_ascii=False,
+                    )
+                )
+            else:
+                _print_gongji_resources(offers)
+        elif command == "models":
+            models = active.list_models()
+            if args.json:
+                print(
+                    json.dumps(
+                        {"platform": "gongji", "models": models},
+                        ensure_ascii=False,
+                    )
+                )
+            else:
+                _print_gongji_models(models)
+        elif command == "regions":
+            regions = active.list_regions()
+            if args.json:
+                print(
+                    json.dumps(
+                        {"platform": "gongji", "regions": regions},
+                        ensure_ascii=False,
+                    )
+                )
+            else:
+                _print_gongji_regions(regions)
+        else:
+            return 2
+    except AuthRequiredError as exc:
+        print(f"错误: {exc}", file=sys.stderr)
+        print(
+            f"提醒: {_credential_hint('gongji', token_file=token_file)}",
+            file=sys.stderr,
+        )
+        return 2
+    except AuthFailedError as exc:
+        print(f"错误: {exc}", file=sys.stderr)
+        print(
+            f"提醒: {_credential_hint('gongji', token_file=token_file)}",
+            file=sys.stderr,
+        )
+        return 3
+    except AdapterError as exc:
+        print(f"错误: {exc}", file=sys.stderr)
+        return 3
+    except ValueError as exc:
+        print(f"错误: {exc}", file=sys.stderr)
+        return 2
+    return 0
+
+
+def _print_gongji_resources(offers) -> None:
+    print(
+        f"{'GPU':<20} {'REGION':<10} {'FREE':>5} "
+        f"{'PRICE':>8} {'VRAM':>6} {'CPU':>4} {'RAM/GPU':>8}"
+    )
+    print(
+        f"{'-' * 20} {'-' * 10} {'-' * 5} {'-' * 8} "
+        f"{'-' * 6} {'-' * 4} {'-' * 8}"
+    )
+    for offer in offers:
+        extra = offer.extra or {}
+        price = (
+            f"¥{offer.price_per_hour:.2f}"
+            if offer.price_per_hour is not None
+            else "-"
+        )
+        vram = (
+            f"{offer.gpu_memory_gb}G"
+            if offer.gpu_memory_gb is not None
+            else "-"
+        )
+        cpu = extra.get("cpu_cores", "-")
+        ram = extra.get("ram_per_gpu_gb", "-")
+        ram_text = f"{ram}G" if ram != "-" else "-"
+        print(
+            f"{offer.gpu_model:<20} {(offer.region or '-'):<10} "
+            f"{offer.free:>5} {price:>8} {vram:>6} "
+            f"{str(cpu):>4} {ram_text:>8}"
+        )
+
+
+def _print_gongji_models(models) -> None:
+    print(f"{'MODEL':<24} {'COUNT':>6} {'MIN_PRICE':>10}")
+    print(f"{'-' * 24} {'-' * 6} {'-' * 10}")
+    for item in models:
+        price = (
+            f"¥{item['min_price']:.2f}"
+            if item.get("min_price") is not None
+            else "-"
+        )
+        print(f"{item['name']:<24} {item['count']:>6} {price:>10}")
+
+
+def _print_gongji_regions(regions) -> None:
+    print(f"{'REGION':<16} {'COUNT':>6}")
+    print(f"{'-' * 16} {'-' * 6}")
+    for item in regions:
+        print(f"{item['name']:<16} {item['count']:>6}")
 
 
 def _run_gpushare(args, *, adapter=None, env=None) -> int:

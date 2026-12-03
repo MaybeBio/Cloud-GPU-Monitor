@@ -257,6 +257,16 @@ def _credential_hint(platform: str, token_file=None) -> str:
             f"AutoDL token 可能已过期，请重新复制 Authorization 到 "
             f"{path}，或更新 CLOUDGPU_AUTODL_TOKEN"
         )
+    if platform == "gongji":
+        path = (
+            str(token_file)
+            if token_file
+            else "~/.cloudgpu/gongji.token"
+        )
+        return (
+            f"共绩 token 可能已过期，请重新复制到 {path}，"
+            "或更新 CLOUDGPU_GONGJI_TOKEN"
+        )
     return "平台凭据可能已过期，请重新获取 token"
 
 
