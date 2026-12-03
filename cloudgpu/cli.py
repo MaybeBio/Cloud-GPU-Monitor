@@ -69,22 +69,41 @@ def build_parser() -> argparse.ArgumentParser:
     )
     watch.add_argument(
         "--platform",
-        choices=("mornai",),
+        choices=("mornai", "autodl"),
         default="mornai",
-        help="平台（目前只有 mornai）",
+        help="平台（mornai 或 autodl）",
     )
     watch.add_argument(
         "--kind",
         choices=("cloud", "container", "both"),
-        default="cloud",
-        help="云主机、云容器或两者（默认 cloud）",
+        default=None,
+        help="MornAI：云主机、云容器或两者（默认 cloud）",
+    )
+    watch.add_argument(
+        "--scope",
+        choices=("region", "machine"),
+        default=None,
+        help="AutoDL：地区级或机器级（默认 region）",
+    )
+    watch.add_argument(
+        "--region",
+        action="append",
+        default=[],
+        metavar="TEXT",
+        help="AutoDL 地区名、机房名或 region_sign，可重复",
     )
     watch.add_argument(
         "--gpu",
         action="append",
         default=[],
         metavar="TEXT",
-        help="型号子串，可重复；如 4090、A100",
+        help="型号；地区级用子串，机器级必须是完整型号",
+    )
+    watch.add_argument(
+        "--token-file",
+        default=None,
+        metavar="PATH",
+        help="AutoDL token 文件（默认 ~/.cloudgpu/autodl.token）",
     )
     watch.add_argument(
         "--min-free",
@@ -307,7 +326,150 @@ def _run_watch_command(
         else default_state_path()
     )
     active_state = state if state is not None else WatchState.load(state_path)
-    kinds = ("cloud", "container") if args.kind == "both" else (args.kind,)
+    fetch_offers = None
+    reset_prefixes = ()
+
+    try:
+        if args.platform == "mornai":
+            if args.scope is not None:
+                print(
+                    "错误: MornAI 不支持 --scope",
+                    file=sys.stderr,
+                )
+                return 2
+            if args.region:
+                print(
+                    "错误: MornAI 不支持 --region",
+                    file=sys.stderr,
+                )
+                return 2
+            if args.token_file:
+                print(
+                    "错误: MornAI 不支持 --token-file",
+                    file=sys.stderr,
+                )
+                return 2
+            active = adapter or MornAIAdapter()
+            kinds = (
+                ("cloud", "container")
+                if args.kind == "both"
+                else (args.kind or "cloud",)
+            )
+        elif args.platform == "autodl":
+            if args.kind is not None:
+                print(
+                    "错误: AutoDL 不支持 --kind，请用 "
+                    "--scope/--region/--gpu",
+                    file=sys.stderr,
+                )
+                return 2
+            token_file = (
+                Path(args.token_file).expanduser()
+                if args.token_file
+                else None
+            )
+            active = adapter or AutoDLAdapter(
+                token_file=token_file,
+                env=resolved_env,
+            )
+            if hasattr(active, "require_token"):
+                active.require_token()
+
+            scope = args.scope or "region"
+            if scope == "region":
+                kinds = ("region",)
+                if args.region:
+                    known_regions = active.list_regions()
+                    names = {
+                        region.region_name
+                        for region in known_regions
+                        if any(
+                            pattern
+                            in (
+                                region.region_name,
+                                region.data_center,
+                                region.region_sign,
+                            )
+                            for pattern in args.region
+                        )
+                    }
+                    if not names:
+                        print(
+                            "错误: 未找到匹配地区: "
+                            + ", ".join(args.region),
+                            file=sys.stderr,
+                        )
+                        return 2
+                    reset_prefixes = tuple(
+                        f"autodl|region|{name}|" for name in names
+                    )
+                else:
+                    reset_prefixes = ("autodl|region|",)
+                fetch_offers = lambda kind: active.list_offers(
+                    kind="region",
+                    regions=tuple(args.region),
+                    models=tuple(args.gpu),
+                )
+            else:
+                if len(args.region) != 1:
+                    print(
+                        "错误: 机器级监控需要恰好一个 --region",
+                        file=sys.stderr,
+                    )
+                    return 2
+                if len(args.gpu) != 1:
+                    print(
+                        "错误: 机器级监控需要恰好一个 --gpu",
+                        file=sys.stderr,
+                    )
+                    return 2
+                models = active.list_models()
+                if args.gpu[0] not in {item.name for item in models}:
+                    print(
+                        f"错误: AutoDL 型号不存在: {args.gpu[0]}，"
+                        "请用 autodl models 查看",
+                        file=sys.stderr,
+                    )
+                    return 2
+                known_regions = active.list_regions()
+                matched_regions = [
+                    region
+                    for region in known_regions
+                    if args.region[0]
+                    in (
+                        region.region_name,
+                        region.data_center,
+                        region.region_sign,
+                    )
+                ]
+                if not matched_regions:
+                    print(
+                        f"错误: 未找到匹配地区: {args.region[0]}",
+                        file=sys.stderr,
+                    )
+                    return 2
+                region_name = matched_regions[0].region_name
+                reset_prefixes = (
+                    f"autodl|machine|{region_name}|{args.gpu[0]}|",
+                )
+                kinds = ("machine",)
+                fetch_offers = lambda kind: active.list_machines(
+                    region=args.region[0],
+                    gpu_model=args.gpu[0],
+                    min_idle=args.min_free,
+                )
+        else:
+            return 2
+    except AuthRequiredError as exc:
+        print(f"错误: {exc}", file=sys.stderr)
+        return 2
+    except AuthFailedError as exc:
+        print(f"错误: {exc}", file=sys.stderr)
+        return 3
+    except AdapterError as exc:
+        print(f"错误: {exc}", file=sys.stderr)
+        return 3
+
     options = WatchOptions(
         platform=args.platform,
         kinds=kinds,
@@ -319,14 +481,16 @@ def _run_watch_command(
         quiet=args.quiet or args.json,
         state_path=state_path,
         json_output=args.json,
+        reset_prefixes=reset_prefixes,
     )
 
     try:
         return run_watch(
-            adapter or MornAIAdapter(),
+            active,
             active_notifier,
             active_state,
             options,
+            fetch_offers=fetch_offers,
             sleeper=sleeper,
             clock=clock,
             random_func=random_func,

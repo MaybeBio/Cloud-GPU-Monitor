@@ -157,6 +157,10 @@ class AuthTests(unittest.TestCase):
                     region="西北B区", gpu_model="RTX 4090"
                 )
 
+    def test_require_token_public_method(self):
+        adapter = AutoDLAdapter(token="tok", env={}, fetch=lambda *a: {})
+        self.assertEqual(adapter.require_token(), "tok")
+
     def test_token_precedence_explicit_env_file(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "token"

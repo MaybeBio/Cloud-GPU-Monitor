@@ -26,8 +26,19 @@ class WatchState:
     failures: dict = field(default_factory=dict)
 
     @staticmethod
-    def inventory_key(platform: str, kind: str, model: str) -> str:
-        return f"{platform}|{kind}|{model}"
+    def inventory_key(
+        platform: str,
+        kind: str,
+        model: str,
+        region=None,
+        machine_id=None,
+    ) -> str:
+        if not region and not machine_id:
+            return f"{platform}|{kind}|{model}"
+        return (
+            f"{platform}|{kind}|{region or ''}|{model}|"
+            f"{machine_id or ''}"
+        )
 
     @staticmethod
     def failure_key(platform: str, kind: str) -> str:
@@ -116,6 +127,7 @@ def evaluate_success(
     gpu_patterns: Sequence[str],
     min_free: int,
     checked_at: str,
+    reset_prefixes: Sequence[str] = (),
 ) -> list[AlertEvent]:
     events = []
 
@@ -135,7 +147,13 @@ def evaluate_success(
     for offer in offers:
         if offer.platform != platform or offer.service_kind not in kinds:
             continue
-        key = state.inventory_key(platform, offer.service_kind, offer.gpu_model)
+        key = state.inventory_key(
+            platform,
+            offer.service_kind,
+            offer.gpu_model,
+            offer.region,
+            offer.machine_id,
+        )
         current_keys.add(key)
 
         previous = state.inventory.get(key, {}).get("free")
@@ -155,17 +173,20 @@ def evaluate_success(
                 events.append(
                     AlertEvent(
                         "available",
-                        f"{platform} {offer.service_kind} "
-                        f"{offer.display_name} 有卡",
+                        _available_title(offer),
                         _available_body(offer, checked_at),
                     )
                 )
 
     for key, value in list(state.inventory.items()):
-        parts = key.split("|", 2)
-        if len(parts) != 3 or not isinstance(value, dict):
+        parts = _inventory_parts(key)
+        if parts is None or not isinstance(value, dict):
             continue
-        key_platform, key_kind, _model = parts
+        key_platform, key_kind, _region, _model, _machine = parts
+        if reset_prefixes and not any(
+            key.startswith(prefix) for prefix in reset_prefixes
+        ):
+            continue
         if (
             key_platform == platform
             and key_kind in kinds
@@ -197,6 +218,19 @@ def evaluate_failure(
     ]
 
 
+def _available_title(offer: GpuOffer) -> str:
+    parts = [offer.platform]
+    if offer.region:
+        parts.append(offer.region)
+    elif offer.service_kind:
+        parts.append(offer.service_kind)
+    if offer.service_kind == "machine" and offer.machine_id:
+        parts.append(offer.machine_id)
+    parts.append(offer.display_name)
+    parts.append("有卡")
+    return " ".join(parts)
+
+
 def _available_body(offer: GpuOffer, checked_at: str) -> str:
     memory = (
         f"{offer.gpu_memory_gb}G"
@@ -210,9 +244,36 @@ def _available_body(offer: GpuOffer, checked_at: str) -> str:
     ]
     if offer.url:
         lines.append(offer.url)
+    if offer.service_kind == "region":
+        lines.append("地区级空闲数，非同机卡数")
+    if offer.service_kind == "machine":
+        if offer.price_per_hour is not None:
+            lines.append(
+                f"价格 ¥{offer.price_per_hour:.2f}/时/卡"
+            )
+        extra = offer.extra or {}
+        if extra.get("highest_cuda_version"):
+            lines.append(f"CUDA {extra['highest_cuda_version']}")
+        if extra.get("cpu_name"):
+            lines.append(f"CPU {extra['cpu_name']}")
     if offer.platform == "mornai":
         lines.append("晨涧云仅提供全平台空闲计数，非同机卡数")
     return "\n".join(lines)
+
+
+def _inventory_parts(key: str):
+    parts = key.split("|")
+    if len(parts) == 3:
+        return parts[0], parts[1], None, parts[2], None
+    if len(parts) == 5:
+        return (
+            parts[0],
+            parts[1],
+            parts[2] or None,
+            parts[3],
+            parts[4] or None,
+        )
+    return None
 
 
 @dataclass
@@ -227,6 +288,7 @@ class WatchOptions:
     quiet: bool
     state_path: Path
     json_output: bool = False
+    reset_prefixes: tuple = ()
 
 
 def run_watch(
@@ -235,6 +297,7 @@ def run_watch(
     state: WatchState,
     options: WatchOptions,
     *,
+    fetch_offers=None,
     sleeper=None,
     clock=None,
     random_func=None,
@@ -252,6 +315,9 @@ def run_watch(
     clock = clock or (lambda: datetime.now(timezone.utc))
     random_func = random_func or random.uniform
     output = stream or sys.stdout
+    fetch = fetch_offers or (
+        lambda kind: adapter.list_offers(kind=kind)
+    )
     cycles = 0
 
     try:
@@ -266,9 +332,9 @@ def run_watch(
 
             for kind in options.kinds:
                 try:
-                    offers.extend(adapter.list_offers(kind=kind))
+                    offers.extend(fetch(kind))
                     ok_kinds.append(kind)
-                except AdapterError as exc:
+                except (AdapterError, ValueError) as exc:
                     failed_kinds.append(kind)
                     events.extend(
                         evaluate_failure(
@@ -290,6 +356,7 @@ def run_watch(
                         gpu_patterns=options.gpu_patterns,
                         min_free=options.min_free,
                         checked_at=checked_at,
+                        reset_prefixes=options.reset_prefixes,
                     )
                 )
 
@@ -323,6 +390,11 @@ def run_watch(
                     print(
                         json.dumps(
                             {
+                                "kind": (
+                                    options.kinds[0]
+                                    if len(options.kinds) == 1
+                                    else "both"
+                                ),
                                 "events": [
                                     asdict(event) for event in events
                                 ],

@@ -123,6 +123,9 @@ class AutoDLAdapter:
             raise AuthRequiredError("AutoDL token 已过期，请重新获取")
         return token
 
+    def require_token(self) -> str:
+        return self._require_token()
+
     def _call(
         self,
         method: str,

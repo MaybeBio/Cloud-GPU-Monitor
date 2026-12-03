@@ -4,7 +4,13 @@ from pathlib import Path
 
 from cloudgpu.errors import AdapterError
 from cloudgpu.models import GpuOffer
-from cloudgpu.watch import WatchState, evaluate_failure, evaluate_success
+from cloudgpu.watch import (
+    WatchOptions,
+    WatchState,
+    evaluate_failure,
+    evaluate_success,
+    run_watch,
+)
 
 
 def make_offer(model, free, kind="cloud"):
@@ -19,6 +25,35 @@ def make_offer(model, free, kind="cloud"):
         url="https://www.mornai.cn/store/list",
         checked_at="2026-12-03T12:00:00Z",
     )
+
+
+def autodl_offer(model, free, kind, region, machine_id=None, price=None):
+    return GpuOffer(
+        platform="autodl",
+        service_kind=kind,
+        gpu_model=model,
+        display_name=model,
+        description="m-1",
+        gpu_memory_gb=24,
+        free=free,
+        total=4,
+        region=region,
+        machine_id=machine_id,
+        price_per_hour=price,
+        url="https://www.autodl.com/market/list",
+        checked_at="2026-12-03T12:00:00Z",
+        extra={"highest_cuda_version": "12.8", "cpu_name": "Xeon"},
+    )
+
+
+class FakeNotifier:
+    name = "fake"
+
+    def __init__(self):
+        self.events = []
+
+    def send(self, event):
+        self.events.append(event)
 
 
 class EdgeTests(unittest.TestCase):
@@ -181,3 +216,309 @@ class StateTests(unittest.TestCase):
             state = WatchState.load(path, warn=warnings.append)
             self.assertEqual(state.inventory, {})
             self.assertEqual(len(warnings), 1)
+
+
+class AutoDLKeyTests(unittest.TestCase):
+    def test_region_keys_include_region(self):
+        state = WatchState()
+        offers = [
+            autodl_offer("RTX 4090", 1, "region", "西北B区"),
+            autodl_offer("RTX 4090", 2, "region", "北京B区"),
+        ]
+        events = evaluate_success(
+            offers,
+            state,
+            platform="autodl",
+            kinds=("region",),
+            gpu_patterns=(),
+            min_free=1,
+            checked_at="t",
+        )
+        self.assertEqual(len(events), 2)
+        self.assertIn("autodl|region|西北B区|RTX 4090|", state.inventory)
+        self.assertIn("autodl|region|北京B区|RTX 4090|", state.inventory)
+
+    def test_machine_keys_include_machine_id(self):
+        state = WatchState()
+        offers = [
+            autodl_offer("RTX 4090", 1, "machine", "西北B区", "m-1"),
+            autodl_offer("RTX 4090", 2, "machine", "西北B区", "m-2"),
+        ]
+        events = evaluate_success(
+            offers,
+            state,
+            platform="autodl",
+            kinds=("machine",),
+            gpu_patterns=(),
+            min_free=1,
+            checked_at="t",
+        )
+        self.assertEqual(len(events), 2)
+        self.assertIn(
+            "autodl|machine|西北B区|RTX 4090|m-1", state.inventory
+        )
+        self.assertIn(
+            "autodl|machine|西北B区|RTX 4090|m-2", state.inventory
+        )
+
+    def test_absent_region_resets_only_that_region(self):
+        state = WatchState()
+        args = dict(
+            platform="autodl",
+            kinds=("region",),
+            gpu_patterns=(),
+            min_free=1,
+            checked_at="t",
+        )
+        a = autodl_offer("X", 1, "region", "A")
+        b = autodl_offer("X", 1, "region", "B")
+        evaluate_success([a, b], state, **args)
+        evaluate_success([a], state, **args)
+        events = evaluate_success([a, b], state, **args)
+        self.assertEqual([e.kind for e in events], ["available"])
+        self.assertIn("B", events[0].title)
+
+    def test_region_body_mentions_region_aggregate(self):
+        state = WatchState()
+        events = evaluate_success(
+            [autodl_offer("RTX 4090", 1, "region", "西北B区")],
+            state,
+            platform="autodl",
+            kinds=("region",),
+            gpu_patterns=(),
+            min_free=1,
+            checked_at="t",
+        )
+        self.assertIn("西北B区", events[0].title)
+        self.assertIn("地区级", events[0].body)
+
+    def test_machine_body_mentions_price_and_cpu(self):
+        state = WatchState()
+        events = evaluate_success(
+            [
+                autodl_offer(
+                    "RTX 4090", 1, "machine", "西北B区", "m-1", 2.5
+                )
+            ],
+            state,
+            platform="autodl",
+            kinds=("machine",),
+            gpu_patterns=(),
+            min_free=1,
+            checked_at="t",
+        )
+        self.assertIn("m-1", events[0].title)
+        self.assertIn("2.50", events[0].body)
+        self.assertIn("12.8", events[0].body)
+        self.assertIn("Xeon", events[0].body)
+
+    def test_reset_prefixes_limit_absent_reset(self):
+        state = WatchState()
+        args = dict(
+            platform="autodl",
+            kinds=("region",),
+            gpu_patterns=(),
+            min_free=1,
+            checked_at="t",
+        )
+        a = autodl_offer("X", 1, "region", "A")
+        b = autodl_offer("X", 1, "region", "B")
+        evaluate_success([a, b], state, **args)
+        evaluate_success(
+            [a],
+            state,
+            reset_prefixes=("autodl|region|A|",),
+            **args,
+        )
+        self.assertEqual(
+            state.inventory["autodl|region|B|X|"]["free"], 1
+        )
+
+    def test_reset_prefixes_limit_machine_reset(self):
+        state = WatchState()
+        args = dict(
+            platform="autodl",
+            kinds=("machine",),
+            gpu_patterns=(),
+            min_free=1,
+            checked_at="t",
+        )
+        m1 = autodl_offer("X", 1, "machine", "A", "m-1")
+        m2 = autodl_offer("X", 1, "machine", "A", "m-2")
+        m3 = autodl_offer("X", 1, "machine", "B", "m-3")
+        evaluate_success([m1, m2, m3], state, **args)
+        evaluate_success(
+            [m1],
+            state,
+            reset_prefixes=("autodl|machine|A|X|",),
+            **args,
+        )
+        self.assertEqual(
+            state.inventory["autodl|machine|A|X|m-2"]["free"], 0
+        )
+        self.assertEqual(
+            state.inventory["autodl|machine|B|X|m-3"]["free"], 1
+        )
+
+    def test_legacy_mornai_key_remains_three_segments(self):
+        state = WatchState()
+        events = evaluate_success(
+            [make_offer("RTX4090_48", 1)],
+            state,
+            platform="mornai",
+            kinds=("cloud",),
+            gpu_patterns=(),
+            min_free=1,
+            checked_at="t",
+        )
+        self.assertEqual(len(events), 1)
+        self.assertIn("mornai|cloud|RTX4090_48", state.inventory)
+
+
+class FetchClosureTests(unittest.TestCase):
+    def test_run_watch_uses_fetch_offers_closure(self):
+        calls = []
+        with tempfile.TemporaryDirectory() as tmp:
+            options = WatchOptions(
+                platform="autodl",
+                kinds=("region",),
+                gpu_patterns=(),
+                min_free=1,
+                interval=30,
+                jitter=0,
+                once=True,
+                quiet=True,
+                state_path=Path(tmp) / "state.json",
+            )
+            notifier = FakeNotifier()
+            code = run_watch(
+                object(),
+                notifier,
+                WatchState(),
+                options,
+                fetch_offers=lambda kind: calls.append(kind) or [
+                    autodl_offer("X", 1, "region", "A")
+                ],
+            )
+            self.assertEqual(code, 0)
+            self.assertEqual(calls, ["region"])
+            self.assertEqual(
+                [event.kind for event in notifier.events], ["available"]
+            )
+
+    def test_run_watch_machine_closure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            options = WatchOptions(
+                platform="autodl",
+                kinds=("machine",),
+                gpu_patterns=(),
+                min_free=1,
+                interval=30,
+                jitter=0,
+                once=True,
+                quiet=True,
+                state_path=Path(tmp) / "state.json",
+            )
+            notifier = FakeNotifier()
+            code = run_watch(
+                object(),
+                notifier,
+                WatchState(),
+                options,
+                fetch_offers=lambda kind: [
+                    autodl_offer("X", 1, "machine", "A", "m-1", 2.5)
+                ],
+            )
+            self.assertEqual(code, 0)
+            self.assertIn("m-1", notifier.events[0].title)
+
+    def test_run_watch_closure_value_error_is_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            options = WatchOptions(
+                platform="autodl",
+                kinds=("region",),
+                gpu_patterns=(),
+                min_free=1,
+                interval=30,
+                jitter=0,
+                once=True,
+                quiet=True,
+                state_path=Path(tmp) / "state.json",
+            )
+            notifier = FakeNotifier()
+
+            def fetch(kind):
+                raise ValueError("未找到匹配地区")
+
+            code = run_watch(
+                object(),
+                notifier,
+                WatchState(),
+                options,
+                fetch_offers=fetch,
+            )
+            self.assertEqual(code, 3)
+            self.assertEqual(
+                [event.kind for event in notifier.events], ["failure"]
+            )
+
+    def test_run_watch_continuous_value_error_does_not_exit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            options = WatchOptions(
+                platform="autodl",
+                kinds=("region",),
+                gpu_patterns=(),
+                min_free=1,
+                interval=30,
+                jitter=0,
+                once=False,
+                quiet=True,
+                state_path=Path(tmp) / "state.json",
+            )
+            notifier = FakeNotifier()
+
+            def fetch(kind):
+                raise ValueError("未找到匹配地区")
+
+            code = run_watch(
+                object(),
+                notifier,
+                WatchState(),
+                options,
+                fetch_offers=fetch,
+                max_cycles=1,
+            )
+            self.assertEqual(code, 0)
+            self.assertEqual(
+                [event.kind for event in notifier.events], ["failure"]
+            )
+
+    def test_run_watch_closure_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            options = WatchOptions(
+                platform="autodl",
+                kinds=("region",),
+                gpu_patterns=(),
+                min_free=1,
+                interval=30,
+                jitter=0,
+                once=True,
+                quiet=True,
+                state_path=Path(tmp) / "state.json",
+            )
+            notifier = FakeNotifier()
+
+            def fetch(kind):
+                raise AdapterError("down")
+
+            code = run_watch(
+                object(),
+                notifier,
+                WatchState(),
+                options,
+                fetch_offers=fetch,
+            )
+            self.assertEqual(code, 3)
+            self.assertEqual(
+                [event.kind for event in notifier.events], ["failure"]
+            )
