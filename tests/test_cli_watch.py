@@ -192,6 +192,14 @@ class CliWatchTests(unittest.TestCase):
             self.assertIn("inventory", payload)
             self.assertIn("failures", payload)
 
+    def test_gpushare_flags_rejected_for_mornai(self):
+        code, _, err = run_cli(
+            ["watch", "--max-price", "3", "--once"],
+            adapter=FakeAdapter([]),
+        )
+        self.assertEqual(code, 2)
+        self.assertIn("仅 gpushare", err)
+
     def test_interval_below_five_returns_two(self):
         code, _, err = run_cli(
             ["watch", "--interval", "4"],

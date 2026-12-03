@@ -140,6 +140,7 @@ class GpuShareCliTests(unittest.TestCase):
         )
         self.assertEqual(code, 3)
         self.assertIn("登录态失效", err)
+        self.assertIn("gpu_share_token", err)
 
     def test_invalid_min_free_exit_two(self):
         code, _, err = run_cli(

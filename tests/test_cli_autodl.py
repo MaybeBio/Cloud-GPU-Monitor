@@ -75,6 +75,13 @@ class AuthFailedAdapter(FakeAutoDL):
         raise AuthFailedError("登录态失效")
 
 
+class ExpiredTokenAdapter(FakeAutoDL):
+    def list_offers(self, **kwargs):
+        raise AuthRequiredError(
+            "AutoDL token 已过期，请重新获取"
+        )
+
+
 def run_cli(argv, adapter):
     out, err = io.StringIO(), io.StringIO()
     with redirect_stdout(out), redirect_stderr(err):
@@ -145,6 +152,14 @@ class AutoDLCliTests(unittest.TestCase):
         )
         self.assertEqual(code, 2)
         self.assertIn("CLOUDGPU_AUTODL_TOKEN", err)
+
+    def test_expired_token_prints_hint(self):
+        code, _, err = run_cli(
+            ["autodl", "offers", "--json"], ExpiredTokenAdapter()
+        )
+        self.assertEqual(code, 2)
+        self.assertIn("过期", err)
+        self.assertIn("autodl.token", err)
 
     def test_auth_failed_exit_three(self):
         code, _, err = run_cli(

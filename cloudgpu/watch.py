@@ -11,7 +11,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional, Sequence
 
-from cloudgpu.errors import AdapterError
+from cloudgpu.errors import (
+    AdapterError,
+    AuthFailedError,
+    AuthRequiredError,
+)
 from cloudgpu.models import GpuOffer, filter_offers
 from cloudgpu.notify import AlertEvent, Notifier
 
@@ -204,11 +208,21 @@ def evaluate_failure(
     error: Exception,
     state: WatchState,
     checked_at: str,
+    credential_hint=None,
 ) -> list[AlertEvent]:
     key = state.failure_key(platform, kind)
     if state.failures.get(key):
         return []
     state.failures[key] = True
+    if isinstance(error, (AuthFailedError, AuthRequiredError)):
+        hint = credential_hint or _credential_hint(platform)
+        return [
+            AlertEvent(
+                "failure",
+                f"{platform} {kind} 凭据失效",
+                f"查询失败 {error}\n{hint}\n检查时间 {checked_at}",
+            )
+        ]
     return [
         AlertEvent(
             "failure",
@@ -216,6 +230,30 @@ def evaluate_failure(
             f"查询失败 {error}\n检查时间 {checked_at}",
         )
     ]
+
+
+def _credential_hint(platform: str, token_file=None) -> str:
+    if platform == "gpushare":
+        path = (
+            str(token_file)
+            if token_file
+            else "~/.cloudgpu/gpushare.token"
+        )
+        return (
+            f"gpu_share_token 可能已过期，请重新复制到 {path}，"
+            "或更新 CLOUDGPU_GPUSHARE_TOKEN"
+        )
+    if platform == "autodl":
+        path = (
+            str(token_file)
+            if token_file
+            else "~/.cloudgpu/autodl.token"
+        )
+        return (
+            f"AutoDL token 可能已过期，请重新复制 Authorization 到 "
+            f"{path}，或更新 CLOUDGPU_AUTODL_TOKEN"
+        )
+    return "平台凭据可能已过期，请重新获取 token"
 
 
 def _available_title(offer: GpuOffer) -> str:
@@ -289,6 +327,7 @@ class WatchOptions:
     state_path: Path
     json_output: bool = False
     reset_prefixes: tuple = ()
+    credential_hint: str = ""
 
 
 def run_watch(
@@ -319,6 +358,7 @@ def run_watch(
         lambda kind: adapter.list_offers(kind=kind)
     )
     cycles = 0
+    auth_hints = set()
 
     try:
         while True:
@@ -343,8 +383,20 @@ def run_watch(
                             exc,
                             state,
                             checked_at,
+                            credential_hint=(
+                                options.credential_hint or None
+                            ),
                         )
                     )
+                    if isinstance(
+                        exc, (AuthFailedError, AuthRequiredError)
+                    ) and kind not in auth_hints:
+                        hint = (
+                            options.credential_hint
+                            or _credential_hint(options.platform)
+                        )
+                        print(f"提醒: {hint}", file=sys.stderr)
+                        auth_hints.add(kind)
 
             if ok_kinds:
                 events.extend(
@@ -359,6 +411,8 @@ def run_watch(
                         reset_prefixes=options.reset_prefixes,
                     )
                 )
+                for kind in ok_kinds:
+                    auth_hints.discard(kind)
 
             try:
                 state.save(options.state_path)

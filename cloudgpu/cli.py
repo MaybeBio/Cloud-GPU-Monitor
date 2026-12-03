@@ -9,7 +9,10 @@ from pathlib import Path
 from typing import Optional, Sequence
 
 from cloudgpu.adapters.autodl import AutoDLAdapter
-from cloudgpu.adapters.gpushare import GpuShareAdapter
+from cloudgpu.adapters.gpushare import (
+    GpuShareAdapter,
+    is_valid_cuda_version,
+)
 from cloudgpu.adapters.mornai import MornAIAdapter
 from cloudgpu.errors import (
     AdapterError,
@@ -22,7 +25,12 @@ from cloudgpu.notify import (
     NotifierConfigError,
     build_notifiers,
 )
-from cloudgpu.watch import WatchOptions, WatchState, run_watch
+from cloudgpu.watch import (
+    WatchOptions,
+    WatchState,
+    _credential_hint,
+    run_watch,
+)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -70,9 +78,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     watch.add_argument(
         "--platform",
-        choices=("mornai", "autodl"),
+        choices=("mornai", "autodl", "gpushare"),
         default="mornai",
-        help="平台（mornai 或 autodl）",
+        help="平台（mornai、autodl 或 gpushare）",
     )
     watch.add_argument(
         "--kind",
@@ -112,6 +120,32 @@ def build_parser() -> argparse.ArgumentParser:
         default=1,
         metavar="N",
         help="最少空闲卡数（默认 1，必须 >= 1）",
+    )
+    watch.add_argument(
+        "--max-price",
+        type=float,
+        default=None,
+        metavar="N",
+        help="gpushare：最高单价（元/小时）",
+    )
+    watch.add_argument(
+        "--min-vram",
+        type=float,
+        default=None,
+        metavar="N",
+        help="gpushare：最低显存 GiB",
+    )
+    watch.add_argument(
+        "--min-ram",
+        type=float,
+        default=None,
+        metavar="N",
+        help="gpushare：最低每卡内存 GiB",
+    )
+    watch.add_argument(
+        "--min-cuda",
+        default=None,
+        help="gpushare：最低 CUDA 版本，如 12.4",
     )
     watch.add_argument(
         "--interval",
@@ -372,8 +406,25 @@ def _run_watch_command(
     active_state = state if state is not None else WatchState.load(state_path)
     fetch_offers = None
     reset_prefixes = ()
+    credential_hint = ""
 
     try:
+        if args.platform != "gpushare" and any(
+            value is not None
+            for value in (
+                args.max_price,
+                args.min_vram,
+                args.min_ram,
+                args.min_cuda,
+            )
+        ):
+            print(
+                "错误: --max-price/--min-vram/--min-ram/--min-cuda "
+                "仅 gpushare 支持",
+                file=sys.stderr,
+            )
+            return 2
+
         if args.platform == "mornai":
             if args.scope is not None:
                 print(
@@ -411,6 +462,9 @@ def _run_watch_command(
                 Path(args.token_file).expanduser()
                 if args.token_file
                 else None
+            )
+            credential_hint = _credential_hint(
+                "autodl", token_file=token_file
             )
             active = adapter or AutoDLAdapter(
                 token_file=token_file,
@@ -502,13 +556,144 @@ def _run_watch_command(
                     gpu_model=args.gpu[0],
                     min_idle=args.min_free,
                 )
+        elif args.platform == "gpushare":
+            if args.kind is not None:
+                print(
+                    "错误: gpushare 不支持 --kind",
+                    file=sys.stderr,
+                )
+                return 2
+            if args.scope is not None and args.scope != "machine":
+                print(
+                    "错误: gpushare 只支持 --scope machine",
+                    file=sys.stderr,
+                )
+                return 2
+            if len(args.gpu) > 1:
+                print(
+                    "错误: gpushare 最多一个 --gpu",
+                    file=sys.stderr,
+                )
+                return 2
+            if len(args.region) > 1:
+                print(
+                    "错误: gpushare 最多一个 --region",
+                    file=sys.stderr,
+                )
+                return 2
+            for name, value in (
+                ("max-price", args.max_price),
+                ("min-vram", args.min_vram),
+                ("min-ram", args.min_ram),
+            ):
+                if value is not None and value < 0:
+                    print(
+                        f"错误: --{name} 不能为负数",
+                        file=sys.stderr,
+                    )
+                    return 2
+            if args.min_cuda is not None and not is_valid_cuda_version(
+                args.min_cuda
+            ):
+                print(
+                    "错误: --min-cuda 不是合法版本号",
+                    file=sys.stderr,
+                )
+                return 2
+
+            token_file = (
+                Path(args.token_file).expanduser()
+                if args.token_file
+                else None
+            )
+            credential_hint = _credential_hint(
+                "gpushare", token_file=token_file
+            )
+            active = adapter or GpuShareAdapter(
+                token_file=token_file,
+                env=resolved_env,
+            )
+            if hasattr(active, "require_token"):
+                active.require_token()
+
+            known_models = active.list_models()
+            known_regions = active.list_regions()
+            model_names = [
+                item["name"]
+                for item in known_models
+                if not args.gpu
+                or args.gpu[0].casefold() in item["name"].casefold()
+            ]
+            region_names = [
+                item["name"]
+                for item in known_regions
+                if not args.region
+                or args.region[0].casefold() in item["name"].casefold()
+            ]
+            if args.gpu and not model_names:
+                print(
+                    f"错误: 恒源云型号不存在: {args.gpu[0]}",
+                    file=sys.stderr,
+                )
+                return 2
+            if args.region and not region_names:
+                print(
+                    f"错误: 恒源云地区不存在: {args.region[0]}",
+                    file=sys.stderr,
+                )
+                return 2
+
+            if not args.gpu and not args.region:
+                reset_prefixes = ("gpushare|machine|",)
+            elif args.region and not args.gpu:
+                reset_prefixes = tuple(
+                    f"gpushare|machine|{name}|"
+                    for name in region_names
+                )
+            else:
+                reset_prefixes = tuple(
+                    f"gpushare|machine|{region}|{model}|"
+                    for region in region_names
+                    for model in model_names
+                )
+
+            kinds = ("machine",)
+            fetch_offers = lambda kind: active.list_machines(
+                gpu_model=args.gpu[0] if args.gpu else None,
+                region=args.region[0] if args.region else None,
+                min_free=args.min_free,
+                max_price=args.max_price,
+                min_vram_gb=args.min_vram,
+                min_ram_gb=args.min_ram,
+                min_cuda=args.min_cuda,
+            )
         else:
             return 2
     except AuthRequiredError as exc:
         print(f"错误: {exc}", file=sys.stderr)
+        print(
+            "提醒: "
+            + (
+                credential_hint
+                or _credential_hint(
+                    args.platform, token_file=args.token_file
+                )
+            ),
+            file=sys.stderr,
+        )
         return 2
     except AuthFailedError as exc:
         print(f"错误: {exc}", file=sys.stderr)
+        print(
+            "提醒: "
+            + (
+                credential_hint
+                or _credential_hint(
+                    args.platform, token_file=args.token_file
+                )
+            ),
+            file=sys.stderr,
+        )
         return 3
     except AdapterError as exc:
         print(f"错误: {exc}", file=sys.stderr)
@@ -526,6 +711,7 @@ def _run_watch_command(
         state_path=state_path,
         json_output=args.json,
         reset_prefixes=reset_prefixes,
+        credential_hint=credential_hint,
     )
 
     try:
@@ -648,9 +834,17 @@ def _run_autodl(args, *, adapter=None, env=None) -> int:
             return 2
     except AuthRequiredError as exc:
         print(f"错误: {exc}", file=sys.stderr)
+        print(
+            f"提醒: {_credential_hint('autodl', token_file=token_file)}",
+            file=sys.stderr,
+        )
         return 2
     except AuthFailedError as exc:
         print(f"错误: {exc}", file=sys.stderr)
+        print(
+            f"提醒: {_credential_hint('autodl', token_file=token_file)}",
+            file=sys.stderr,
+        )
         return 3
     except AdapterError as exc:
         print(f"错误: {exc}", file=sys.stderr)
@@ -752,9 +946,17 @@ def _run_gpushare(args, *, adapter=None, env=None) -> int:
             return 2
     except AuthRequiredError as exc:
         print(f"错误: {exc}", file=sys.stderr)
+        print(
+            f"提醒: {_credential_hint('gpushare', token_file=token_file)}",
+            file=sys.stderr,
+        )
         return 2
     except AuthFailedError as exc:
         print(f"错误: {exc}", file=sys.stderr)
+        print(
+            f"提醒: {_credential_hint('gpushare', token_file=token_file)}",
+            file=sys.stderr,
+        )
         return 3
     except AdapterError as exc:
         print(f"错误: {exc}", file=sys.stderr)

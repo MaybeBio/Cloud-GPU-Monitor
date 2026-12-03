@@ -85,6 +85,13 @@ class MissingTokenAutoDL(FakeAutoDLWatch):
         )
 
 
+class ExpiredTokenAutoDL(FakeAutoDLWatch):
+    def require_token(self):
+        raise AuthRequiredError(
+            "AutoDL token 已过期，请重新获取"
+        )
+
+
 def run_cli(argv, adapter):
     out, err = io.StringIO(), io.StringIO()
     with redirect_stdout(out), redirect_stderr(err):
@@ -149,6 +156,15 @@ class AutoDLWatchCliTests(unittest.TestCase):
         )
         self.assertEqual(code, 2)
         self.assertIn("CLOUDGPU_AUTODL_TOKEN", err)
+
+    def test_expired_token_prints_hint(self):
+        code, _, err = run_cli(
+            ["watch", "--platform", "autodl", "--once"],
+            ExpiredTokenAutoDL(),
+        )
+        self.assertEqual(code, 2)
+        self.assertIn("过期", err)
+        self.assertIn("autodl.token", err)
 
     def test_autodl_with_kind_exit_two(self):
         code, _, err = run_cli(

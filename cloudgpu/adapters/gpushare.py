@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import json
 import math
 import os
@@ -19,13 +20,6 @@ Fetch = Callable[[str, str, dict, Optional[dict], float], object]
 BASE_URL = "https://api.gpushare.com/app/api/market/machine/list"
 MARKET_URL = "https://www.gpushare.com/store"
 DEFAULT_TOKEN_FILE = Path.home() / ".cloudgpu" / "gpushare.token"
-TOKEN_HELP = (
-    "浏览器登录 gpushare.com，F12/Application → Cookies → 复制 "
-    "gpu_share_token 的值，写入 ~/.cloudgpu/gpushare.token（chmod 600）"
-    "或设置 CLOUDGPU_GPUSHARE_TOKEN"
-)
-
-
 class GpuShareAdapter:
     platform = "gpushare"
     BASE_URL = BASE_URL
@@ -51,6 +45,7 @@ class GpuShareAdapter:
         timeout: float = 15.0,
         fetch: Optional[Fetch] = None,
         env: Optional[Mapping[str, str]] = None,
+        clock=None,
     ) -> None:
         self._explicit_token = (token or "").strip()
         self._token_env = token_env
@@ -62,6 +57,7 @@ class GpuShareAdapter:
         self.timeout = timeout
         self._fetch = fetch or _http_json
         self._env = os.environ if env is None else env
+        self._clock = clock or (lambda: datetime.now(timezone.utc))
 
     def _resolve_token(self) -> str:
         if self._explicit_token:
@@ -88,7 +84,17 @@ class GpuShareAdapter:
     def require_token(self) -> str:
         token = self._resolve_token()
         if not token:
-            raise AuthRequiredError(f"缺少恒源云 token。{TOKEN_HELP}")
+            raise AuthRequiredError(
+                f"缺少恒源云 token。请设置 {self._token_env}，"
+                "或从 Cookie gpu_share_token 获取后写入 "
+                f"{self._token_file}（chmod 600）"
+            )
+        expiry = _jwt_expiry(token)
+        if expiry is not None and expiry <= self._clock():
+            raise AuthRequiredError(
+                "恒源云 token 已过期，请重新从 Cookie 获取 "
+                f"gpu_share_token 并写入 {self._token_file}"
+            )
         return token
 
     def _auth_value(self) -> str:
@@ -386,6 +392,16 @@ class GpuShareAdapter:
         )
 
 
+def _jwt_expiry(token: str):
+    try:
+        payload = token.split(".")[1]
+        payload += "=" * (-len(payload) % 4)
+        data = json.loads(base64.urlsafe_b64decode(payload))
+        return datetime.fromtimestamp(int(data["exp"]), tz=timezone.utc)
+    except Exception:
+        return None
+
+
 def _validate_page(response):
     if not isinstance(response, dict):
         raise AdapterError("恒源云响应格式异常: 顶层不是对象")
@@ -523,10 +539,14 @@ def _matches_filters(
     return True
 
 
+def is_valid_cuda_version(value) -> bool:
+    return _version_tuple(value) is not None
+
+
 def _version_tuple(text):
     if not isinstance(text, str):
         return None
-    match = re.search(r"\d+(?:\.\d+){0,3}", text)
+    match = re.fullmatch(r"\d+(?:\.\d+){0,3}", text.strip())
     if not match:
         return None
     parts = [int(part) for part in match.group(0).split(".")]

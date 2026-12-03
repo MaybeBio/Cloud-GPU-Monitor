@@ -1,8 +1,14 @@
+import io
 import tempfile
 import unittest
+from contextlib import redirect_stderr
 from pathlib import Path
 
-from cloudgpu.errors import AdapterError
+from cloudgpu.errors import (
+    AdapterError,
+    AuthFailedError,
+    AuthRequiredError,
+)
 from cloudgpu.models import GpuOffer
 from cloudgpu.watch import (
     WatchOptions,
@@ -179,6 +185,39 @@ class FailureTests(unittest.TestCase):
             checked_at="2026-12-03T12:00:02Z",
         )
         self.assertEqual([e.kind for e in recovered], ["recovery"])
+
+    def test_auth_failure_gpushare_title_and_hint(self):
+        events = evaluate_failure(
+            "gpushare",
+            "machine",
+            AuthFailedError("登录态失效"),
+            WatchState(),
+            "t",
+        )
+        self.assertIn("凭据失效", events[0].title)
+        self.assertIn("gpu_share_token", events[0].body)
+        self.assertIn("gpushare.token", events[0].body)
+
+    def test_auth_failure_autodl_hint(self):
+        events = evaluate_failure(
+            "autodl",
+            "region",
+            AuthFailedError("登录态失效"),
+            WatchState(),
+            "t",
+        )
+        self.assertIn("autodl.token", events[0].body)
+
+    def test_normal_failure_stays_generic(self):
+        events = evaluate_failure(
+            "gpushare",
+            "machine",
+            AdapterError("down"),
+            WatchState(),
+            "t",
+        )
+        self.assertIn("监控失效", events[0].title)
+        self.assertNotIn("凭据", events[0].body)
 
     def test_failure_does_not_clear_inventory(self):
         state = WatchState()
@@ -492,6 +531,73 @@ class FetchClosureTests(unittest.TestCase):
             self.assertEqual(
                 [event.kind for event in notifier.events], ["failure"]
             )
+
+    def test_run_watch_auth_failure_prints_hint(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            options = WatchOptions(
+                platform="gpushare",
+                kinds=("machine",),
+                gpu_patterns=(),
+                min_free=1,
+                interval=30,
+                jitter=0,
+                once=True,
+                quiet=True,
+                state_path=Path(tmp) / "state.json",
+            )
+            notifier = FakeNotifier()
+
+            def fetch(kind):
+                raise AuthFailedError("登录态失效")
+
+            err = io.StringIO()
+            with redirect_stderr(err):
+                code = run_watch(
+                    object(),
+                    notifier,
+                    WatchState(),
+                    options,
+                    fetch_offers=fetch,
+                )
+            self.assertEqual(code, 3)
+            self.assertEqual(
+                [event.kind for event in notifier.events], ["failure"]
+            )
+            self.assertIn("凭据失效", notifier.events[0].title)
+            self.assertIn("gpu_share_token", err.getvalue())
+
+    def test_run_watch_auth_hint_not_repeated(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            options = WatchOptions(
+                platform="gpushare",
+                kinds=("machine",),
+                gpu_patterns=(),
+                min_free=1,
+                interval=30,
+                jitter=0,
+                once=False,
+                quiet=True,
+                state_path=Path(tmp) / "state.json",
+            )
+            notifier = FakeNotifier()
+
+            def fetch(kind):
+                raise AuthFailedError("登录态失效")
+
+            err = io.StringIO()
+            with redirect_stderr(err):
+                code = run_watch(
+                    object(),
+                    notifier,
+                    WatchState(),
+                    options,
+                    fetch_offers=fetch,
+                    sleeper=lambda seconds: None,
+                    max_cycles=3,
+                )
+            self.assertEqual(code, 0)
+            self.assertEqual(len(notifier.events), 1)
+            self.assertEqual(err.getvalue().count("提醒:"), 1)
 
     def test_run_watch_closure_failure(self):
         with tempfile.TemporaryDirectory() as tmp:

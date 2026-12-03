@@ -131,7 +131,7 @@ class AuthTests(unittest.TestCase):
                 adapter._require_token()
             text = str(ctx.exception)
             self.assertIn("CLOUDGPU_AUTODL_TOKEN", text)
-            self.assertIn("autodl.token", text)
+            self.assertIn("absent.token", text)
 
     def test_offers_missing_token_raises(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -18,13 +18,6 @@ Fetch = Callable[[str, str, dict, Optional[dict], float], object]
 BASE_URL = "https://www.autodl.com/api/v1"
 MARKET_URL = "https://www.autodl.com/market/list"
 DEFAULT_TOKEN_FILE = Path.home() / ".cloudgpu" / "autodl.token"
-TOKEN_HELP = (
-    "浏览器登录 autodl.com，F12 Network 复制任意 /api/v1/ 请求的 "
-    "Authorization，写入 ~/.cloudgpu/autodl.token（chmod 600）"
-    "或设置 CLOUDGPU_AUTODL_TOKEN"
-)
-
-
 @dataclass(frozen=True)
 class AutoDLGpu:
     name: str
@@ -117,10 +110,18 @@ class AutoDLAdapter:
     def _require_token(self) -> str:
         token = self._resolve_token()
         if not token:
-            raise AuthRequiredError(f"缺少 AutoDL token。{TOKEN_HELP}")
+            raise AuthRequiredError(
+                "缺少 AutoDL token。浏览器登录 autodl.com，F12 Network "
+                "复制任意 /api/v1/ 请求的 Authorization，写入 "
+                f"{self._token_file}（chmod 600）或设置 "
+                f"{self._token_env}"
+            )
         expiry = jwt_expiry(token)
         if expiry is not None and expiry <= self._clock():
-            raise AuthRequiredError("AutoDL token 已过期，请重新获取")
+            raise AuthRequiredError(
+                f"AutoDL token 已过期，请重新获取并写入 "
+                f"{self._token_file}"
+            )
         return token
 
     def require_token(self) -> str:

@@ -1,8 +1,10 @@
+import base64
 import json
 import tempfile
 import unittest
 import urllib.error
 import urllib.request
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlparse
@@ -128,6 +130,36 @@ class TokenTests(unittest.TestCase):
             )
             self.assertEqual(bearer._auth_value(), "Bearer abc")
 
+    def test_expired_jwt_raises_with_cookie_hint(self):
+        payload = base64.urlsafe_b64encode(
+            json.dumps({"exp": 1}).encode()
+        ).decode().rstrip("=")
+        token = f"h.{payload}.s"
+        adapter = GpuShareAdapter(
+            token=token,
+            env={},
+            fetch=lambda *a: {},
+            clock=lambda: datetime(2026, 12, 4, tzinfo=timezone.utc),
+        )
+        with self.assertRaises(AuthRequiredError) as ctx:
+            adapter.require_token()
+        self.assertIn("gpu_share_token", str(ctx.exception))
+        self.assertIn("过期", str(ctx.exception))
+
+    def test_non_jwt_token_not_blocked(self):
+        adapter = GpuShareAdapter(
+            token="opaque", env={}, fetch=lambda *a: {}
+        )
+        self.assertEqual(adapter.require_token(), "opaque")
+
+    def test_jwt_without_exp_not_blocked(self):
+        payload = base64.urlsafe_b64encode(b"{}").decode().rstrip("=")
+        token = f"h.{payload}.s"
+        adapter = GpuShareAdapter(
+            token=token, env={}, fetch=lambda *a: {}
+        )
+        self.assertEqual(adapter.require_token(), token)
+
     def test_missing_token_raises_with_cookie_instruction(self):
         with tempfile.TemporaryDirectory() as tmp:
             adapter = GpuShareAdapter(
@@ -140,7 +172,7 @@ class TokenTests(unittest.TestCase):
                 adapter.require_token()
             text = str(ctx.exception)
             self.assertIn("gpu_share_token", text)
-            self.assertIn("gpushare.token", text)
+            self.assertIn("absent.token", text)
             self.assertIn("CLOUDGPU_GPUSHARE_TOKEN", text)
 
 
