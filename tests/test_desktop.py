@@ -8,7 +8,11 @@ from unittest.mock import patch
 
 from cloudgpu.cli import main
 from cloudgpu.dashboard import DashboardState
-from cloudgpu.desktop import desktop_rows, main as desktop_main
+from cloudgpu.desktop import (
+    desktop_rows,
+    desktop_status,
+    main as desktop_main,
+)
 from cloudgpu.models import GpuOffer
 from cloudgpu.snapshot import Snapshot, SnapshotItem
 
@@ -62,6 +66,20 @@ class DesktopRowsTests(unittest.TestCase):
     def test_price_none(self):
         rows = desktop_rows(state(price=None))
         self.assertEqual(rows[0][5], "-")
+
+    def test_stale_status(self):
+        current = state()
+        stale = DashboardState(
+            current.snapshot,
+            current.last_error,
+            current.last_started_at,
+            current.last_finished_at,
+            current.refreshing,
+            current.paused,
+            current.last_success_at,
+            True,
+        )
+        self.assertIn("数据已过期", desktop_status(stale))
 
 
 class DesktopMainTests(unittest.TestCase):

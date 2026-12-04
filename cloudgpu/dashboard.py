@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import random
 import threading
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 
 from cloudgpu.snapshot import collect_snapshot
@@ -16,6 +16,8 @@ class DashboardState:
     last_finished_at: object = None
     refreshing: bool = False
     paused: bool = False
+    last_success_at: object = None
+    stale: bool = False
 
 
 class DashboardService:
@@ -57,6 +59,7 @@ class DashboardService:
                     last_finished_at=self._state.last_finished_at,
                     refreshing=True,
                     paused=self._state.paused,
+                    last_success_at=self._state.last_success_at,
                 )
             try:
                 snapshot = collect_snapshot(
@@ -73,16 +76,22 @@ class DashboardService:
                         last_finished_at=_now_text(self._clock()),
                         refreshing=False,
                         paused=self._state.paused,
+                        last_success_at=(
+                            self._state.last_success_at
+                        ),
                     )
                 return None
+            finished = _now_text(self._clock())
             with self._lock:
                 self._state = DashboardState(
                     snapshot=snapshot,
                     last_error=None,
                     last_started_at=started,
-                    last_finished_at=_now_text(self._clock()),
+                    last_finished_at=finished,
                     refreshing=False,
                     paused=self._state.paused,
+                    last_success_at=finished,
+                    stale=False,
                 )
             return snapshot
         finally:
@@ -125,7 +134,13 @@ class DashboardService:
 
     def state(self) -> DashboardState:
         with self._lock:
-            return self._state
+            state = self._state
+        return replace(
+            state,
+            stale=_is_stale(
+                state, self.config, self._clock()
+            ),
+        )
 
     def next_delay(self) -> float:
         return max(
@@ -202,6 +217,8 @@ def snapshot_payload(state: DashboardState) -> dict:
         "last_finished_at": state.last_finished_at,
         "refreshing": state.refreshing,
         "paused": state.paused,
+        "last_success_at": state.last_success_at,
+        "stale": state.stale,
     }
 
 
@@ -213,6 +230,24 @@ def format_price(value) -> str:
 
 def format_free(free, total) -> str:
     return f"{free}/{total if total is not None else '?'}"
+
+
+def _is_stale(state, config, now: datetime) -> bool:
+    if state.snapshot is None:
+        return False
+    if not state.last_success_at:
+        return True
+    try:
+        success = datetime.fromisoformat(
+            str(state.last_success_at).replace("Z", "+00:00")
+        )
+    except ValueError:
+        return True
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    age = (now - success.astimezone(timezone.utc)).total_seconds()
+    threshold = max(2.0 * float(config.interval), 30.0)
+    return age > threshold
 
 
 def _now_text(value: datetime) -> str:

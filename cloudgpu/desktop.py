@@ -14,6 +14,24 @@ from cloudgpu.dashboard import (
 )
 
 
+def desktop_status(state) -> str:
+    snapshot = state.snapshot
+    if snapshot is None:
+        return (
+            f"尚未成功刷新  {state.last_error or ''}"
+        ).strip()
+    text = (
+        f"检查时间 {snapshot.checked_at}  "
+        f"target {snapshot.targets_ok}/"
+        f"{snapshot.targets_total}  "
+        f"错误 {len(snapshot.errors)}  "
+        f"{'刷新中' if state.refreshing else ''}"
+    ).strip()
+    if state.stale:
+        text += "  数据已过期"
+    return text
+
+
 def desktop_rows(state) -> list:
     rows = []
     for row in snapshot_rows(state.snapshot):
@@ -170,19 +188,7 @@ class DesktopApp:
         for row in desktop_rows(state):
             self.tree.insert("", "end", values=row)
 
-        snapshot = state.snapshot
-        if snapshot is None:
-            self.status.set(
-                f"尚未成功刷新  {state.last_error or ''}"
-            )
-        else:
-            self.status.set(
-                f"检查时间 {snapshot.checked_at}  "
-                f"target {snapshot.targets_ok}/"
-                f"{snapshot.targets_total}  "
-                f"错误 {len(snapshot.errors)}  "
-                f"{'刷新中' if state.refreshing else ''}"
-            )
+        self.status.set(desktop_status(state))
 
         lines = [
             f"{error.target} ({error.platform}): "

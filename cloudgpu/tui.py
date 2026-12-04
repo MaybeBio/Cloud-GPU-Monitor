@@ -20,6 +20,7 @@ def render_tui(state, *, width, height, config_path) -> list:
     finished = state.last_finished_at or "-"
     status = (
         "已暂停" if state.paused
+        else "数据已过期" if state.stale
         else ("刷新中" if state.refreshing else "")
     )
     lines = [

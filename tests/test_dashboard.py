@@ -159,6 +159,45 @@ class ServiceTests(unittest.TestCase):
             service.stop()
         self.assertIsNotNone(service.state().snapshot)
 
+    def test_stale_after_threshold(self):
+        now = [datetime(2026, 12, 4, tzinfo=timezone.utc)]
+        service = DashboardService(
+            config(10, 0), clock=lambda: now[0]
+        )
+        with patch(
+            "cloudgpu.dashboard.collect_snapshot",
+            return_value=snapshot(),
+        ):
+            service.refresh()
+        self.assertFalse(service.state().stale)
+        now[0] = now[0].replace(second=31)
+        self.assertTrue(service.state().stale)
+
+    def test_failure_does_not_update_success(self):
+        now = [datetime(2026, 12, 4, tzinfo=timezone.utc)]
+        service = DashboardService(
+            config(10, 0), clock=lambda: now[0]
+        )
+        with patch(
+            "cloudgpu.dashboard.collect_snapshot",
+            return_value=snapshot(),
+        ):
+            service.refresh()
+        success = service.state().last_success_at
+        now[0] = now[0].replace(second=40)
+        with patch(
+            "cloudgpu.dashboard.collect_snapshot",
+            side_effect=RuntimeError("boom"),
+        ):
+            service.refresh()
+        state = service.state()
+        self.assertEqual(state.last_success_at, success)
+        self.assertTrue(state.stale)
+
+    def test_no_snapshot_not_stale(self):
+        service = DashboardService(config(10, 0))
+        self.assertFalse(service.state().stale)
+
     def test_pause_state(self):
         service = DashboardService(config())
         service.set_paused(True)
@@ -225,6 +264,8 @@ class FormatTests(unittest.TestCase):
         self.assertEqual(payload["targets_ok"], 1)
         self.assertEqual(payload["offers"][0]["target"], "a")
         self.assertEqual(payload["errors"][0]["target"], "b")
+        self.assertIn("stale", payload)
+        self.assertIn("last_success_at", payload)
 
     def test_now_text(self):
         self.assertEqual(

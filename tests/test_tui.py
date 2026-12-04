@@ -100,6 +100,24 @@ class RenderTests(unittest.TestCase):
             3,
         )
 
+    def test_stale_text(self):
+        snap = Snapshot(
+            items=(SnapshotItem("a", offer()),),
+            errors=(),
+            checked_at="t",
+            targets_ok=1,
+            targets_total=1,
+        )
+        lines = render_tui(
+            DashboardState(
+                snap, None, "a", "b", False, False, "x", True
+            ),
+            width=100,
+            height=20,
+            config_path="x",
+        )
+        self.assertIn("数据已过期", "\n".join(lines))
+
     def test_total_none(self):
         item_offer = offer()
         item_offer = type(item_offer)(
