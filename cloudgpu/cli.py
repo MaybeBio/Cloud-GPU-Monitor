@@ -628,6 +628,13 @@ def build_parser() -> argparse.ArgumentParser:
         "desktop", help="Windows GUI（Linux 请用 tui/web）"
     )
     desktop.add_argument("--config", default=None)
+
+    doctor = subparsers.add_parser(
+        "doctor", help="配置、凭据与监控安全检查"
+    )
+    doctor.add_argument("--config", default=None)
+    doctor.add_argument("--check-api", action="store_true")
+    doctor.add_argument("--json", action="store_true")
     return parser
 
 
@@ -675,6 +682,8 @@ def main(
         return _run_web(args, adapters=adapters, env=env)
     if args.command == "desktop":
         return _run_desktop(args)
+    if args.command == "doctor":
+        return _run_doctor(args, adapters=adapters, env=env)
     return 2
 
 
@@ -1802,6 +1811,39 @@ def _run_web(args, *, adapters=None, env=None) -> int:
         return 2
     except KeyboardInterrupt:
         return 0
+
+
+def _run_doctor(args, *, adapters=None, env=None) -> int:
+    from cloudgpu.doctor import checks_payload, run_doctor
+
+    path = _display_config_path(args.config)
+    try:
+        config = load_config(path)
+    except ConfigError as exc:
+        print(f"错误: {exc}", file=sys.stderr)
+        return 2
+    checks = run_doctor(
+        config,
+        env=env,
+        check_api=args.check_api,
+        adapters=adapters,
+    )
+    payload = checks_payload(checks)
+    if args.json:
+        print(json.dumps(payload, ensure_ascii=False))
+    else:
+        for check in checks:
+            label = {
+                "ok": "OK",
+                "warn": "WARN",
+                "fail": "FAIL",
+            }.get(check.status, check.status.upper())
+            print(f"[{label}] {check.name}: {check.detail}")
+        print(
+            f"检查完成: {payload['failures']} 个失败, "
+            f"{payload['warnings']} 个警告"
+        )
+    return 3 if payload["failures"] else 0
 
 
 def _run_desktop(args) -> int:
