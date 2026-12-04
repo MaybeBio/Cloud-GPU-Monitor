@@ -10,6 +10,7 @@ from typing import Optional, Sequence
 
 from cloudgpu.adapters.autodl import AutoDLAdapter
 from cloudgpu.adapters.gongji import GongjiAdapter
+from cloudgpu.adapters.gpugeek import GPUGeekAdapter
 from cloudgpu.adapters.gpushare import (
     GpuShareAdapter,
     is_valid_cuda_version,
@@ -358,6 +359,68 @@ def build_parser() -> argparse.ArgumentParser:
         "regions", help="地区目录"
     )
     matpool_regions.add_argument("--json", action="store_true")
+
+    gpugeek = subparsers.add_parser(
+        "gpugeek", help="GPUGeek 只读查询"
+    )
+    gpugeek_sub = gpugeek.add_subparsers(
+        dest="gpugeek_command",
+        required=True,
+    )
+
+    gpugeek_offers = gpugeek_sub.add_parser(
+        "offers", help="云端市场"
+    )
+    gpugeek_offers.add_argument("--gpu", default=None)
+    gpugeek_offers.add_argument("--region", default=None)
+    gpugeek_offers.add_argument(
+        "--min-free", type=int, default=1, metavar="N"
+    )
+    gpugeek_offers.add_argument(
+        "--max-price", type=float, default=None, metavar="N"
+    )
+    gpugeek_offers.add_argument(
+        "--min-vram", type=float, default=None, metavar="N"
+    )
+    gpugeek_offers.add_argument(
+        "--min-ram", type=float, default=None, metavar="N"
+    )
+    gpugeek_offers.add_argument("--json", action="store_true")
+
+    gpugeek_bms = gpugeek_sub.add_parser(
+        "bms", help="BMS 裸金属市场"
+    )
+    gpugeek_bms.add_argument("--gpu", default=None)
+    gpugeek_bms.add_argument("--region", default=None)
+    gpugeek_bms.add_argument(
+        "--min-available", type=int, default=1, metavar="N"
+    )
+    gpugeek_bms.add_argument(
+        "--max-price", type=float, default=None, metavar="N"
+    )
+    gpugeek_bms.add_argument(
+        "--min-vram", type=float, default=None, metavar="N"
+    )
+    gpugeek_bms.add_argument(
+        "--min-ram", type=float, default=None, metavar="N"
+    )
+    gpugeek_bms.add_argument("--json", action="store_true")
+
+    gpugeek_models = gpugeek_sub.add_parser(
+        "models", help="型号目录"
+    )
+    gpugeek_models.add_argument(
+        "--kind", choices=("cloud", "bms"), default="cloud"
+    )
+    gpugeek_models.add_argument("--json", action="store_true")
+
+    gpugeek_regions = gpugeek_sub.add_parser(
+        "regions", help="地区目录"
+    )
+    gpugeek_regions.add_argument(
+        "--kind", choices=("cloud", "bms"), default="cloud"
+    )
+    gpugeek_regions.add_argument("--json", action="store_true")
     return parser
 
 
@@ -395,6 +458,8 @@ def main(
         return _run_gongji(args, adapter=adapter, env=env)
     if args.command == "matpool":
         return _run_matpool(args, adapter=adapter)
+    if args.command == "gpugeek":
+        return _run_gpugeek(args, adapter=adapter)
     return 2
 
 
@@ -1245,6 +1310,222 @@ def _print_matpool_models(models) -> None:
 
 
 def _print_matpool_regions(regions) -> None:
+    print(f"{'REGION':<16} {'COUNT':>6}")
+    print(f"{'-' * 16} {'-' * 6}")
+    for item in regions:
+        print(f"{item['name']:<16} {item['count']:>6}")
+
+
+def _run_gpugeek(args, *, adapter=None) -> int:
+    active = adapter or GPUGeekAdapter()
+    command = args.gpugeek_command
+
+    try:
+        if command == "offers":
+            if args.min_free < 0:
+                print(
+                    "错误: --min-free 不能为负数",
+                    file=sys.stderr,
+                )
+                return 2
+            for name, value in (
+                ("max-price", args.max_price),
+                ("min-vram", args.min_vram),
+                ("min-ram", args.min_ram),
+            ):
+                if value is not None and value < 0:
+                    print(
+                        f"错误: --{name} 不能为负数",
+                        file=sys.stderr,
+                    )
+                    return 2
+            offers = active.list_offers(
+                gpu_model=args.gpu,
+                region=args.region,
+                min_free=args.min_free,
+                max_price=args.max_price,
+                min_vram_gb=args.min_vram,
+                min_ram_gb=args.min_ram,
+            )
+            if args.json:
+                print(
+                    json.dumps(
+                        {
+                            "platform": "gpugeek",
+                            "kind": "cloud",
+                            "offers": [
+                                offer.to_dict() for offer in offers
+                            ],
+                        },
+                        ensure_ascii=False,
+                    )
+                )
+            else:
+                _print_gpugeek_offers(offers)
+        elif command == "bms":
+            if args.min_available < 0:
+                print(
+                    "错误: --min-available 不能为负数",
+                    file=sys.stderr,
+                )
+                return 2
+            for name, value in (
+                ("max-price", args.max_price),
+                ("min-vram", args.min_vram),
+                ("min-ram", args.min_ram),
+            ):
+                if value is not None and value < 0:
+                    print(
+                        f"错误: --{name} 不能为负数",
+                        file=sys.stderr,
+                    )
+                    return 2
+            rows = active.list_bms(
+                gpu_model=args.gpu,
+                region=args.region,
+                min_available=args.min_available,
+                max_price=args.max_price,
+                min_vram_gb=args.min_vram,
+                min_ram_gb=args.min_ram,
+            )
+            if args.json:
+                print(
+                    json.dumps(
+                        {
+                            "platform": "gpugeek",
+                            "kind": "bms",
+                            "machines": rows,
+                        },
+                        ensure_ascii=False,
+                    )
+                )
+            else:
+                _print_gpugeek_bms(rows)
+        elif command == "models":
+            models = active.list_models(kind=args.kind)
+            if args.json:
+                print(
+                    json.dumps(
+                        {
+                            "platform": "gpugeek",
+                            "kind": args.kind,
+                            "models": models,
+                        },
+                        ensure_ascii=False,
+                    )
+                )
+            else:
+                _print_gpugeek_models(models)
+        elif command == "regions":
+            regions = active.list_regions(kind=args.kind)
+            if args.json:
+                print(
+                    json.dumps(
+                        {
+                            "platform": "gpugeek",
+                            "kind": args.kind,
+                            "regions": regions,
+                        },
+                        ensure_ascii=False,
+                    )
+                )
+            else:
+                _print_gpugeek_regions(regions)
+        else:
+            return 2
+    except AdapterError as exc:
+        print(f"错误: {exc}", file=sys.stderr)
+        return 3
+    except ValueError as exc:
+        print(f"错误: {exc}", file=sys.stderr)
+        return 2
+    return 0
+
+
+def _print_gpugeek_offers(offers) -> None:
+    print(
+        f"{'GPU':<24} {'REGION':<12} {'FREE/TOTAL':>10} "
+        f"{'PRICE/H':>9} {'VRAM':>6} {'RAM/GPU':>9} {'CPU':>4}"
+    )
+    print(
+        f"{'-' * 24} {'-' * 12} {'-' * 10} {'-' * 9} "
+        f"{'-' * 6} {'-' * 9} {'-' * 4}"
+    )
+    for offer in offers:
+        extra = offer.extra or {}
+        price = (
+            f"¥{offer.price_per_hour:.2f}"
+            if offer.price_per_hour is not None
+            else "-"
+        )
+        total = offer.total if offer.total is not None else "?"
+        vram = (
+            f"{offer.gpu_memory_gb}G"
+            if offer.gpu_memory_gb is not None
+            else "-"
+        )
+        memory_gb = extra.get("memory_gb")
+        ram = (
+            f"{memory_gb / offer.total:.1f}G"
+            if memory_gb is not None
+            and offer.total is not None
+            and offer.total > 0
+            else "-"
+        )
+        print(
+            f"{offer.gpu_model:<24} {(offer.region or '-'):<12} "
+            f"{f'{offer.free}/{total}':>10} {price:>9} "
+            f"{vram:>6} {ram:>9} "
+            f"{str(extra.get('cpu_core_num', '-')):>4}"
+        )
+
+
+def _print_gpugeek_bms(rows) -> None:
+    print(
+        f"{'GPU':<24} {'REGION':<12} {'AVAILABLE':>9} "
+        f"{'PRICE/MONTH':>12} {'VRAM':>6} {'RAM':>7} {'CPU':>4}"
+    )
+    print(
+        f"{'-' * 24} {'-' * 12} {'-' * 9} {'-' * 12} "
+        f"{'-' * 6} {'-' * 7} {'-' * 4}"
+    )
+    for row in rows:
+        price = (
+            f"¥{row['price_per_month']:.0f}"
+            if row["price_per_month"] is not None
+            else "-"
+        )
+        vram = (
+            f"{row['vram_gb']:.0f}G"
+            if row["vram_gb"] is not None
+            else "-"
+        )
+        ram = (
+            f"{row['memory_gb']:.0f}G"
+            if row["memory_gb"] is not None
+            else "-"
+        )
+        cpu = row["cpu_cores"] if row["cpu_cores"] is not None else "-"
+        print(
+            f"{row['gpu_name'] + ' x' + str(row['gpu_num']):<24} "
+            f"{row['region']:<12} {row['available']:>9} "
+            f"{price:>12} {vram:>6} {ram:>7} {str(cpu):>4}"
+        )
+
+
+def _print_gpugeek_models(models) -> None:
+    print(f"{'MODEL':<24} {'COUNT':>6} {'MIN_PRICE':>10}")
+    print(f"{'-' * 24} {'-' * 6} {'-' * 10}")
+    for item in models:
+        price = (
+            f"¥{item['min_price']:.2f}"
+            if item.get("min_price") is not None
+            else "-"
+        )
+        print(f"{item['name']:<24} {item['count']:>6} {price:>10}")
+
+
+def _print_gpugeek_regions(regions) -> None:
     print(f"{'REGION':<16} {'COUNT':>6}")
     print(f"{'-' * 16} {'-' * 6}")
     for item in regions:
