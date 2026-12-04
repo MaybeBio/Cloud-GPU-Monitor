@@ -23,6 +23,7 @@ class GPUGeekAdapter:
     BASE_URL = BASE_URL
     MARKET_URL = MARKET_URL
     MARKET_PATH = MARKET_PATH
+    BMS_PATH = "/api/v1/compute/market/bms"
     capabilities = AdapterCapabilities(
         read_only=True,
         machine_level=False,
@@ -102,6 +103,62 @@ class GPUGeekAdapter:
             )
         )
         return offers
+
+    def list_bms(
+        self,
+        *,
+        gpu_model=None,
+        region=None,
+        min_available: int = 1,
+        max_price=None,
+        min_vram_gb=None,
+        min_ram_gb=None,
+        page_size: int = 100,
+        max_pages: int = 20,
+    ) -> list:
+        if page_size < 1:
+            raise ValueError("page_size 必须大于 0")
+        if max_pages < 1:
+            raise ValueError("max_pages 必须大于 0")
+        if min_available < 0:
+            raise ValueError("min_available 不能为负数")
+        for name, value in (
+            ("max_price", max_price),
+            ("min_vram_gb", min_vram_gb),
+            ("min_ram_gb", min_ram_gb),
+        ):
+            if value is not None and value < 0:
+                raise ValueError(f"{name} 不能为负数")
+
+        items, total, _ = self._fetch_all(
+            self.BMS_PATH, page_size, max_pages
+        )
+        rows = []
+        for item in items:
+            row = _bms_row(item)
+            if not _matches_bms(
+                row,
+                gpu_model=gpu_model,
+                region=region,
+                min_available=min_available,
+                max_price=max_price,
+                min_vram_gb=min_vram_gb,
+                min_ram_gb=min_ram_gb,
+            ):
+                continue
+            rows.append(row)
+
+        rows.sort(
+            key=lambda row: (
+                row["price_per_month"] is None,
+                row["price_per_month"] or 0,
+                row["gpu_name"],
+                row["region"],
+                row["dc_id"],
+                row["disk"] or "",
+            )
+        )
+        return rows
 
     def _fetch_all(self, path, page_size: int, max_pages: int):
         items, total, discount = self._fetch_page(
@@ -296,6 +353,158 @@ class GPUGeekAdapter:
         )
 
 
+def _bms_row(item) -> dict:
+    if not isinstance(item, dict):
+        raise AdapterError(
+            "GPUGeek 响应格式异常: BMS 列表项不是对象"
+        )
+    gpu_name = item.get("gpuName")
+    if not isinstance(gpu_name, str) or not gpu_name.strip():
+        raise AdapterError(
+            "GPUGeek 响应格式异常: BMS gpuName 非法"
+        )
+    dc_id = item.get("dcId")
+    if not isinstance(dc_id, str) or not dc_id.strip():
+        raise AdapterError(
+            f"GPUGeek 响应格式异常: {gpu_name}.dcId 非法"
+        )
+    region = (
+        item.get("dcName")
+        or item.get("regionName")
+        or dc_id
+    )
+    if not isinstance(region, str) or not region.strip():
+        raise AdapterError(
+            f"GPUGeek 响应格式异常: {gpu_name} 地区为空"
+        )
+
+    gpu_num = _as_int(item.get("gpuNum"), "gpuNum", gpu_name)
+    if gpu_num < 0:
+        raise AdapterError(
+            f"GPUGeek 响应格式异常: {gpu_name}.gpuNum 为负"
+        )
+    if "count" not in item:
+        raise AdapterError(
+            f"GPUGeek 响应格式异常: {gpu_name}.count 缺失"
+        )
+    available = _as_int(item.get("count"), "count", gpu_name)
+    if available < 0:
+        raise AdapterError(
+            f"GPUGeek 响应格式异常: {gpu_name}.count 为负"
+        )
+
+    cpu_name = _optional_str(
+        item.get("cpuName"), "cpuName", gpu_name
+    )
+    cpu_cores = item.get("cpuCoreNum")
+    if cpu_cores is not None:
+        cpu_cores = _as_int(
+            cpu_cores, "cpuCoreNum", gpu_name
+        )
+        if cpu_cores < 0:
+            raise AdapterError(
+                f"GPUGeek 响应格式异常: {gpu_name}.cpuCoreNum 为负"
+            )
+
+    memory_gb = _as_optional_float(
+        item.get("memorySize"), "memorySize", gpu_name
+    )
+    if memory_gb is not None and memory_gb < 0:
+        raise AdapterError(
+            f"GPUGeek 响应格式异常: {gpu_name}.memorySize 为负"
+        )
+    vram_gb = _as_optional_float(
+        item.get("vRam"), "vRam", gpu_name
+    )
+    if vram_gb is not None and vram_gb < 0:
+        raise AdapterError(
+            f"GPUGeek 响应格式异常: {gpu_name}.vRam 为负"
+        )
+    price = _as_optional_float(
+        item.get("price"), "price", gpu_name
+    )
+    if price is not None and price < 0:
+        raise AdapterError(
+            f"GPUGeek 响应格式异常: {gpu_name}.price 为负"
+        )
+
+    return {
+        "gpu_name": gpu_name,
+        "gpu_num": gpu_num,
+        "available": available,
+        "price_per_month": price,
+        "cpu_name": cpu_name,
+        "cpu_cores": cpu_cores,
+        "memory_gb": memory_gb,
+        "vram_gb": vram_gb,
+        "disk": _optional_str(
+            item.get("diskDesc"), "diskDesc", gpu_name
+        ),
+        "nic": _optional_str(
+            item.get("nicDesc"), "nicDesc", gpu_name
+        ),
+        "region": region,
+        "dc_id": dc_id,
+        "channel": _optional_str(
+            item.get("channel"), "channel", gpu_name
+        ),
+        "label_name": _optional_str(
+            item.get("labelName"), "labelName", gpu_name
+        ),
+        "raw": dict(item),
+    }
+
+
+def _matches_bms(
+    row,
+    *,
+    gpu_model,
+    region,
+    min_available,
+    max_price,
+    min_vram_gb,
+    min_ram_gb,
+) -> bool:
+    if (
+        gpu_model
+        and gpu_model.casefold() not in row["gpu_name"].casefold()
+    ):
+        return False
+    if region:
+        haystack = (
+            f"{row['region']} "
+            f"{row['raw'].get('regionName') or ''} "
+            f"{row['dc_id']}"
+        ).casefold()
+        if region.casefold() not in haystack:
+            return False
+    if row["available"] < min_available:
+        return False
+    if max_price is not None:
+        if (
+            row["price_per_month"] is None
+            or row["price_per_month"] > max_price
+        ):
+            return False
+    if min_vram_gb is not None:
+        if (
+            row["vram_gb"] is None
+            or row["vram_gb"] < min_vram_gb
+        ):
+            return False
+    if min_ram_gb is not None:
+        gpu_num = row["gpu_num"]
+        memory_gb = row["memory_gb"]
+        if (
+            memory_gb is None
+            or not gpu_num
+            or gpu_num <= 0
+            or memory_gb / gpu_num < min_ram_gb
+        ):
+            return False
+    return True
+
+
 def _matches_cloud(
     offer,
     *,
@@ -452,6 +661,16 @@ def _as_optional_float(value, field: str, context: str):
             f"GPUGeek 响应格式异常: {context}.{field} 非法"
         )
     return number
+
+
+def _optional_str(value, field: str, context: str):
+    if value in (None, ""):
+        return None
+    if not isinstance(value, str):
+        raise AdapterError(
+            f"GPUGeek 响应格式异常: {context}.{field} 非法"
+        )
+    return value
 
 
 def _num(value) -> str:

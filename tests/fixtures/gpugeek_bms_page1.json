@@ -1,0 +1,75 @@
+{
+  "code": 0,
+  "message": "success",
+  "data": {
+    "total": 4,
+    "pn": 1,
+    "ps": 100,
+    "list": [
+      {
+        "gpuName": "A800-SXM4-80GB",
+        "gpuNum": 8,
+        "cpuName": "Intel(R) Xeon(R) Platinum 8352Y (32Core@2.2GHZ)",
+        "cpuCoreNum": 64,
+        "memorySize": 2048,
+        "vRam": "80",
+        "diskDesc": "SSD SATA 960G  *2 raid1\nSSD SATA 3840G  *1 ",
+        "nicDesc": "25G *2",
+        "price": "26000",
+        "regionName": "",
+        "dcId": "qingyang-a",
+        "dcName": "西北一区",
+        "count": 1,
+        "channel": "gic"
+      },
+      {
+        "gpuName": "RTX-4090-24G",
+        "gpuNum": 8,
+        "cpuName": "AMD EPYC 7542 32-Core Processor",
+        "cpuCoreNum": 128,
+        "memorySize": 1024,
+        "vRam": "24",
+        "diskDesc": "SSD SATA 480G  *2 raid1\nSSD PCIe 3840G  *1 ",
+        "nicDesc": "25G *2",
+        "price": "8050",
+        "regionName": "",
+        "dcId": "qingyang-a",
+        "dcName": "西北一区",
+        "count": 0,
+        "channel": "gic"
+      },
+      {
+        "gpuName": "RTX-4090-24G",
+        "gpuNum": 8,
+        "cpuName": "AMD EPYC 7542 32-Core Processor",
+        "cpuCoreNum": 128,
+        "memorySize": 1024,
+        "vRam": "24",
+        "diskDesc": "SSD SATA 480G  *2 raid1\nSSD PCIe 3840G  *4 ",
+        "nicDesc": "25G *2",
+        "price": "8250",
+        "regionName": "",
+        "dcId": "qingyang-a",
+        "dcName": "西北一区",
+        "count": 2,
+        "channel": "gic"
+      },
+      {
+        "gpuName": "RTX-4090-24G",
+        "gpuNum": 8,
+        "cpuName": "AMD EPYC 7542 32-Core Processor",
+        "cpuCoreNum": 128,
+        "memorySize": 1024,
+        "vRam": "24",
+        "diskDesc": "SSD SATA 960G  *2 raid1\nSSD PCIe 3840G  *1 ",
+        "nicDesc": "25G *2",
+        "price": "18667",
+        "regionName": "",
+        "dcId": "dallas-n",
+        "dcName": "北美一区",
+        "count": 0,
+        "channel": "gic"
+      }
+    ]
+  }
+}

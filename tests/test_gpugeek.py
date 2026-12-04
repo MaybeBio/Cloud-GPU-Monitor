@@ -329,3 +329,133 @@ class CloudDirtyDataTests(unittest.TestCase):
         self.assert_bad(lambda items: items[0].update({"price": "-1"}))
         self.assert_bad(lambda items: items[0].update({"vRam": "-1"}))
 
+
+class BmsTests(unittest.TestCase):
+    def make(self):
+        return make_adapter({1: load("gpugeek_bms_page1.json")})
+
+    def test_parses_all_specs(self):
+        adapter, _ = self.make()
+        rows = adapter.list_bms(min_available=0)
+        self.assertEqual(len(rows), 4)
+        self.assertEqual(
+            set(rows[0]),
+            {
+                "gpu_name", "gpu_num", "available", "price_per_month",
+                "cpu_name", "cpu_cores", "memory_gb", "vram_gb",
+                "disk", "nic", "region", "dc_id", "channel",
+                "label_name", "raw",
+            },
+        )
+        a800 = next(r for r in rows if r["gpu_name"] == "A800-SXM4-80GB")
+        self.assertEqual(a800["gpu_num"], 8)
+        self.assertEqual(a800["available"], 1)
+        self.assertEqual(a800["price_per_month"], 26000.0)
+        self.assertEqual(a800["cpu_cores"], 64)
+        self.assertEqual(a800["memory_gb"], 2048.0)
+        self.assertEqual(a800["vram_gb"], 80.0)
+        self.assertEqual(a800["region"], "西北一区")
+        self.assertEqual(a800["dc_id"], "qingyang-a")
+        self.assertEqual(a800["channel"], "gic")
+        self.assertEqual(a800["raw"]["gpuName"], "A800-SXM4-80GB")
+
+    def test_same_model_specs_not_merged(self):
+        adapter, _ = self.make()
+        rows = [
+            r
+            for r in adapter.list_bms(min_available=0)
+            if r["gpu_name"] == "RTX-4090-24G"
+        ]
+        self.assertEqual(
+            sorted(r["price_per_month"] for r in rows),
+            [8050.0, 8250.0, 18667.0],
+        )
+        self.assertIn("3840G  *4", rows[1]["disk"])
+
+    def test_filters(self):
+        adapter, _ = self.make()
+        rows = adapter.list_bms()
+        self.assertEqual(
+            sorted(r["gpu_name"] for r in rows),
+            ["A800-SXM4-80GB", "RTX-4090-24G"],
+        )
+        self.assertEqual(
+            len(adapter.list_bms(gpu_model="4090", min_available=0)), 3
+        )
+        self.assertEqual(
+            len(adapter.list_bms(region="北美", min_available=0)), 1
+        )
+        self.assertEqual(
+            [
+                r["price_per_month"]
+                for r in adapter.list_bms(
+                    max_price=9000, min_available=0
+                )
+            ],
+            [8050.0, 8250.0],
+        )
+        self.assertEqual(
+            [r["gpu_name"] for r in adapter.list_bms(
+                min_vram_gb=48, min_available=0
+            )],
+            ["A800-SXM4-80GB"],
+        )
+        self.assertEqual(
+            [r["gpu_name"] for r in adapter.list_bms(
+                min_ram_gb=200, min_available=0
+            )],
+            ["A800-SXM4-80GB"],
+        )
+
+    def test_pagination_and_incomplete(self):
+        items = load("gpugeek_bms_page1.json")["data"]["list"]
+        pages = {
+            1: page(items[:2], total=4, pn=1, ps=2),
+            2: page(items[2:], total=4, pn=2, ps=2),
+        }
+        adapter, calls = make_adapter(pages)
+        rows = adapter.list_bms(min_available=0, page_size=2)
+        self.assertEqual(len(rows), 4)
+        self.assertEqual([c[1] for c in calls], [1, 2])
+
+        adapter, _ = make_adapter(
+            {
+                1: page(items[:2], total=4, pn=1, ps=2),
+                2: page([], total=4, pn=2, ps=2),
+            }
+        )
+        with self.assertRaises(AdapterError):
+            adapter.list_bms(min_available=0, page_size=2)
+
+    def test_dirty_data(self):
+        def assert_bad(mutate):
+            items = copy.deepcopy(
+                load("gpugeek_bms_page1.json")["data"]["list"]
+            )
+            mutate(items)
+            adapter, _ = make_adapter({1: page(items)})
+            with self.assertRaises(AdapterError):
+                adapter.list_bms(min_available=0)
+
+        assert_bad(lambda items: items[0].pop("gpuName"))
+        assert_bad(lambda items: items[0].update({"count": -1}))
+        assert_bad(lambda items: items[0].update({"price": "-1"}))
+        assert_bad(lambda items: items[0].pop("count"))
+        assert_bad(
+            lambda items: items[0].update(
+                {"dcName": "", "regionName": "", "dcId": ""}
+            )
+        )
+
+    def test_zero_available_excluded_and_empty(self):
+        items = load("gpugeek_bms_page1.json")["data"]["list"]
+        adapter, _ = make_adapter({1: page(items)})
+        self.assertEqual(
+            len(adapter.list_bms()), 2
+        )
+        adapter, _ = make_adapter(
+            {1: page([], total=0)}
+        )
+        self.assertEqual(adapter.list_bms(min_available=0), [])
+
+
