@@ -623,6 +623,11 @@ def build_parser() -> argparse.ArgumentParser:
     web.add_argument("--port", type=int, default=8787)
     web.add_argument("--no-open", action="store_true")
     web.add_argument("--allow-lan", action="store_true")
+
+    desktop = subparsers.add_parser(
+        "desktop", help="桌面监控程序"
+    )
+    desktop.add_argument("--config", default=None)
     return parser
 
 
@@ -668,6 +673,8 @@ def main(
         return _run_tui(args, adapters=adapters, env=env)
     if args.command == "web":
         return _run_web(args, adapters=adapters, env=env)
+    if args.command == "desktop":
+        return _run_desktop(args)
     return 2
 
 
@@ -1793,6 +1800,20 @@ def _run_web(args, *, adapters=None, env=None) -> int:
     except (OSError, ValueError) as exc:
         print(f"错误: {exc}", file=sys.stderr)
         return 2
+    except KeyboardInterrupt:
+        return 0
+
+
+def _run_desktop(args) -> int:
+    from cloudgpu.desktop import main as desktop_main
+
+    argv = (
+        ["--config", args.config]
+        if args.config
+        else []
+    )
+    try:
+        return desktop_main(argv)
     except KeyboardInterrupt:
         return 0
 

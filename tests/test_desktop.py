@@ -1,0 +1,100 @@
+import io
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+from unittest.mock import patch
+
+from cloudgpu.cli import main
+from cloudgpu.dashboard import DashboardState
+from cloudgpu.desktop import desktop_rows, main as desktop_main
+from cloudgpu.models import GpuOffer
+from cloudgpu.snapshot import Snapshot, SnapshotItem
+
+
+def state(price=2.5):
+    offer = GpuOffer(
+        platform="autodl",
+        service_kind="machine",
+        gpu_model="RTX 4090",
+        display_name="RTX 4090",
+        description="",
+        gpu_memory_gb=24,
+        free=1,
+        total=8,
+        region="西北B区",
+        machine_id="m-1",
+        price_per_hour=price,
+        url="https://example.com",
+        checked_at="2026-12-04T12:00:00Z",
+        extra={},
+    )
+    snap = Snapshot(
+        (SnapshotItem("a", offer),),
+        (),
+        "t",
+        1,
+        1,
+    )
+    return DashboardState(snap, None, "a", "b", False)
+
+
+class DesktopRowsTests(unittest.TestCase):
+    def test_rows(self):
+        rows = desktop_rows(state())
+        self.assertEqual(
+            rows[0],
+            (
+                "a",
+                "autodl",
+                "RTX 4090",
+                "西北B区",
+                "1/8",
+                "¥2.50",
+                "24G",
+            ),
+        )
+
+    def test_empty(self):
+        self.assertEqual(desktop_rows(DashboardState()), [])
+
+    def test_price_none(self):
+        rows = desktop_rows(state(price=None))
+        self.assertEqual(rows[0][5], "-")
+
+
+class DesktopMainTests(unittest.TestCase):
+    def test_without_tkinter_exit_two(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "config.json"
+            path.write_text("{}", encoding="utf-8")
+            with patch.dict(sys.modules, {"tkinter": None}):
+                out, err = io.StringIO(), io.StringIO()
+                with redirect_stdout(out), redirect_stderr(err):
+                    code = desktop_main(
+                        ["--config", str(path)]
+                    )
+        self.assertEqual(code, 2)
+        self.assertIn("tkinter", err.getvalue())
+
+    def test_missing_config_no_picker(self):
+        with patch(
+            "cloudgpu.desktop._pick_config", return_value=None
+        ):
+            code = desktop_main(
+                ["--config", "/definitely/missing.json"]
+            )
+        self.assertEqual(code, 2)
+
+    def test_cli_dispatch(self):
+        with patch(
+            "cloudgpu.desktop.main", return_value=0
+        ) as mocked:
+            code = main(
+                ["desktop", "--config", "x.json"]
+            )
+        self.assertEqual(code, 0)
+        mocked.assert_called_once_with(
+            ["--config", "x.json"]
+        )

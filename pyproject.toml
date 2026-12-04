@@ -11,6 +11,10 @@ dependencies = []
 
 [project.scripts]
 cloudgpu = "cloudgpu.cli:main"
+cloudgpu-desktop = "cloudgpu.desktop:main"
 
 [tool.setuptools.packages.find]
 include = ["cloudgpu*"]
+
+[tool.setuptools.package-data]
+cloudgpu = ["webui.html"]
