@@ -198,12 +198,62 @@ class ServiceTests(unittest.TestCase):
         service = DashboardService(config(10, 0))
         self.assertFalse(service.state().stale)
 
-    def test_pause_state(self):
-        service = DashboardService(config())
+    def test_all_failed_is_not_success(self):
+        now = [datetime(2026, 12, 4, tzinfo=timezone.utc)]
+        service = DashboardService(
+            config(10, 0), clock=lambda: now[0]
+        )
+        failed = Snapshot(
+            items=(),
+            errors=(SnapshotError("a", "autodl", "down"),),
+            checked_at="t",
+            targets_ok=0,
+            targets_total=1,
+        )
+        with patch(
+            "cloudgpu.dashboard.collect_snapshot",
+            return_value=failed,
+        ):
+            self.assertIsNone(service.refresh())
+        state = service.state()
+        self.assertIsNone(state.last_success_at)
+        self.assertFalse(state.stale)
+        self.assertIn("所有 target", state.last_error)
+
+        with patch(
+            "cloudgpu.dashboard.collect_snapshot",
+            return_value=snapshot(),
+        ):
+            service.refresh()
+        success = service.state().last_success_at
+        now[0] = now[0].replace(second=40)
+        with patch(
+            "cloudgpu.dashboard.collect_snapshot",
+            return_value=failed,
+        ):
+            self.assertIsNone(service.refresh())
+        state = service.state()
+        self.assertEqual(state.last_success_at, success)
+        self.assertTrue(state.stale)
+
+    def test_pause_preserves_success_time(self):
+        now = [datetime(2026, 12, 4, tzinfo=timezone.utc)]
+        service = DashboardService(
+            config(10, 0), clock=lambda: now[0]
+        )
+        with patch(
+            "cloudgpu.dashboard.collect_snapshot",
+            return_value=snapshot(),
+        ):
+            service.refresh()
+        before = service.state()
         service.set_paused(True)
-        self.assertTrue(service.state().paused)
-        service.set_paused(False)
-        self.assertFalse(service.state().paused)
+        paused = service.state()
+        self.assertTrue(paused.paused)
+        self.assertEqual(
+            paused.last_success_at, before.last_success_at
+        )
+        self.assertFalse(paused.stale)
 
     def test_state_refreshing(self):
         started = threading.Event()

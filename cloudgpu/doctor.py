@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -25,7 +26,7 @@ from cloudgpu.gongji_state import (
     GongjiStateError,
     GongjiTtlStore,
 )
-from cloudgpu.orders import OrderStore
+from cloudgpu.orders import read_blocking_orders
 from cloudgpu.snapshot import collect_snapshot
 
 
@@ -43,7 +44,7 @@ def run_doctor(
     check_api=False,
     adapters=None,
 ) -> list:
-    env = env or {}
+    env = os.environ if env is None else env
     checks = [
         Check(
             "config",
@@ -195,7 +196,7 @@ def _check_orders(env, checks):
         return
     _mode_check("autodl.orders", path, checks)
     try:
-        blocking = OrderStore(path).blocking()
+        blocking = read_blocking_orders(path)
     except Exception as exc:
         checks.append(
             Check("autodl.orders", "fail", f"读取失败: {exc}")

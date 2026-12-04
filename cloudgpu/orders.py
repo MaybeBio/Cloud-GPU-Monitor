@@ -30,6 +30,30 @@ CREATE TABLE IF NOT EXISTS orders (
 """
 
 
+def read_blocking_orders(path):
+    path = Path(path)
+    if not path.exists():
+        return []
+    conn = sqlite3.connect(
+        f"file:{path}?mode=ro", uri=True
+    )
+    try:
+        rows = conn.execute(
+            """
+            SELECT * FROM orders
+            WHERE status IN ('submitting', 'unknown')
+            ORDER BY id
+            """
+        ).fetchall()
+    except sqlite3.Error as exc:
+        raise ValueError(
+            f"读取订单台账失败: {exc}"
+        ) from None
+    finally:
+        conn.close()
+    return [dict(row) for row in rows]
+
+
 class OrderStore:
     def __init__(self, path=None, clock=None) -> None:
         self.path = (

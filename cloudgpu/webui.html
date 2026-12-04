@@ -209,6 +209,7 @@
 const STORAGE_KEY = "cloudgpu.web.filters";
 let latest = null;
 let timer = null;
+let prefs = {};
 
 function esc(value) {
   return String(value ?? "").replace(/[&<>"']/g, c => ({
@@ -233,32 +234,31 @@ function store() {
   }
 }
 function save() {
+  prefs = {
+    platform: document.getElementById("platform-filter").value,
+    target: document.getElementById("target-filter").value,
+    search: document.getElementById("search-input").value,
+    minFree: document.getElementById("min-free").value,
+    maxPrice: document.getElementById("max-price").value,
+    sort: document.getElementById("sort-select").value,
+    interval: document.getElementById("interval-select").value
+  };
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify({
-      platform: document.getElementById("platform-filter").value,
-      target: document.getElementById("target-filter").value,
-      search: document.getElementById("search-input").value,
-      minFree: document.getElementById("min-free").value,
-      maxPrice: document.getElementById("max-price").value,
-      sort: document.getElementById("sort-select").value,
-      interval: document.getElementById("interval-select").value
-    }));
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(prefs));
   } catch (_) {}
 }
 function restore() {
-  const saved = store();
-  ["platform", "target", "search", "minFree", "maxPrice", "sort", "interval"]
-    .forEach(key => {
-      const id = {
-        platform: "platform-filter", target: "target-filter",
-        search: "search-input", minFree: "min-free",
-        maxPrice: "max-price", sort: "sort-select",
-        interval: "interval-select"
-      }[key];
-      if (saved[key] !== undefined && saved[key] !== "") {
-        document.getElementById(id).value = saved[key];
-      }
-    });
+  prefs = store();
+  const fields = {
+    search: "search-input", minFree: "min-free",
+    maxPrice: "max-price", sort: "sort-select",
+    interval: "interval-select"
+  };
+  Object.entries(fields).forEach(([key, id]) => {
+    if (prefs[key] !== undefined && prefs[key] !== "") {
+      document.getElementById(id).value = prefs[key];
+    }
+  });
 }
 function options(id, values, selected) {
   const el = document.getElementById(id);
@@ -266,6 +266,16 @@ function options(id, values, selected) {
     `<option value="${esc(v)}">${esc(v)}</option>`
   ).join("");
   if (values.includes(selected)) el.value = selected;
+}
+function statusInfo(data) {
+  if (data.paused) return {text: "已暂停", cls: "warn"};
+  if (data.stale) return {text: "数据已过期", cls: "err"};
+  if (!data.checked_at) return {text: "等待", cls: "warn"};
+  if (data.targets_total > 0 && data.targets_ok === 0) {
+    return {text: "监控失败", cls: "err"};
+  }
+  if (data.refreshing) return {text: "刷新中", cls: "warn"};
+  return {text: "正常", cls: "ok"};
 }
 function filtered(offers) {
   const platform = document.getElementById("platform-filter").value;
@@ -301,8 +311,12 @@ function render(data) {
   const errors = data.errors || [];
   const ok = data.targets_ok || 0;
   const total = data.targets_total || 0;
-  const selectedPlatform = document.getElementById("platform-filter").value;
-  const selectedTarget = document.getElementById("target-filter").value;
+  const selectedPlatform = prefs.platform !== undefined
+    ? prefs.platform
+    : document.getElementById("platform-filter").value;
+  const selectedTarget = prefs.target !== undefined
+    ? prefs.target
+    : document.getElementById("target-filter").value;
 
   options("platform-filter",
     [...new Set(offers.map(o => o.platform))].sort(),
@@ -310,7 +324,10 @@ function render(data) {
   options("target-filter",
     [...new Set(offers.map(o => o.target))].sort(),
     selectedTarget);
+  prefs.platform = document.getElementById("platform-filter").value;
+  prefs.target = document.getElementById("target-filter").value;
 
+  const status = statusInfo(data);
   const rows = filtered(offers);
   const freeSum = rows.reduce((sum, o) => sum + (o.free || 0), 0);
   const prices = rows.map(o => o.price_per_hour)
@@ -319,13 +336,14 @@ function render(data) {
   document.getElementById("summary").innerHTML = [
     `<span class="pill ${ok > 0 ? "ok" : "err"}">target ${ok}/${total}</span>`,
     `<span class="pill ${errors.length ? "warn" : "ok"}">错误 ${errors.length}</span>`,
-    `<span class="pill">${data.refreshing ? "刷新中" : "空闲"}</span>`
+    `<span class="pill ${status.cls}">${esc(status.text)}</span>`
   ].join("");
   document.getElementById("cards").innerHTML = [
     ["显示条目", rows.length],
     ["空闲卡", freeSum],
     ["最低价/时", minPrice === null ? "-" : price(minPrice)],
-    ["错误", errors.length]
+    ["错误", errors.length],
+    ["数据状态", status.text]
   ].map(([label, value]) =>
     `<div class="card"><div class="label">${label}</div><div class="value">${esc(value)}</div></div>`
   ).join("");
@@ -343,8 +361,11 @@ function render(data) {
 
   const body = document.getElementById("offers-body");
   if (!rows.length) {
+    const message = data.checked_at
+      ? "没有符合条件的空闲资源"
+      : "等待第一次刷新…";
     body.innerHTML =
-      '<tr><td colspan="8" class="empty">没有符合条件的空闲资源</td></tr>';
+      `<tr><td colspan="8" class="empty">${message}</td></tr>`;
   } else {
     body.innerHTML = rows.map(o => `
       <tr>
@@ -376,8 +397,12 @@ function apply() {
 }
 function schedule() {
   if (timer) clearInterval(timer);
-  const seconds = Number(document.getElementById("interval-select").value || 5);
-  timer = setInterval(load, Math.max(2, seconds) * 1000);
+  const allowed = [2, 5, 10, 30];
+  const requested = Number(
+    document.getElementById("interval-select").value || 5
+  );
+  const seconds = allowed.includes(requested) ? requested : 5;
+  timer = setInterval(load, seconds * 1000);
 }
 async function load() {
   try {

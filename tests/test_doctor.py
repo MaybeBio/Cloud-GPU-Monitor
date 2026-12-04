@@ -1,10 +1,12 @@
 import io
 import json
+import os
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from datetime import datetime, timezone
 from pathlib import Path
+from unittest.mock import patch
 
 from cloudgpu.cli import main
 from cloudgpu.config import AppConfig, TargetConfig
@@ -177,6 +179,51 @@ class DoctorTests(unittest.TestCase):
                 for c in checks
             )
         )
+
+    def test_env_only_token(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.dict(
+                os.environ,
+                {"CLOUDGPU_AUTODL_TOKEN": "tok"},
+                clear=False,
+            ):
+                checks = run_doctor(
+                    config(
+                        [
+                            target(
+                                "a", "autodl",
+                                scope="region", gpu=("4090",),
+                            )
+                        ],
+                        platforms={
+                            "autodl": {
+                                "token_file": str(
+                                    Path(tmp) / "missing.token"
+                                )
+                            }
+                        },
+                    )
+                )
+        self.assertFalse(
+            any(
+                c.name == "autodl.token"
+                and c.status == "fail"
+                for c in checks
+            )
+        )
+
+    def test_orders_db_mode_unchanged(self):
+        from cloudgpu.orders import OrderStore
+
+        with tempfile.TemporaryDirectory() as tmp:
+            env = env_for(tmp)
+            store = OrderStore(env["CLOUDGPU_ORDERS_DB"])
+            store.path.chmod(0o644)
+            run_doctor(
+                config([target("m", "mornai")]), env=env
+            )
+            mode = store.path.stat().st_mode & 0o777
+        self.assertEqual(oct(mode), "0o644")
 
     def test_check_api_success(self):
         with tempfile.TemporaryDirectory() as tmp:

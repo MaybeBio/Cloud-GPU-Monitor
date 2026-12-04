@@ -32,6 +32,17 @@ def desktop_status(state) -> str:
     return text
 
 
+def desktop_error_lines(state) -> list:
+    snapshot = state.snapshot
+    lines = [
+        f"{error.target} ({error.platform}): {error.error}"
+        for error in (snapshot.errors if snapshot else ())
+    ]
+    if state.last_error:
+        lines.append(f"刷新失败: {state.last_error}")
+    return lines
+
+
 def desktop_rows(state) -> list:
     rows = []
     for row in snapshot_rows(state.snapshot):
@@ -190,15 +201,7 @@ class DesktopApp:
 
         self.status.set(desktop_status(state))
 
-        lines = [
-            f"{error.target} ({error.platform}): "
-            f"{error.error}"
-            for error in (
-                snapshot.errors if snapshot else ()
-            )
-        ]
-        if state.last_error:
-            lines.append(f"刷新失败: {state.last_error}")
+        lines = desktop_error_lines(state)
         self.errors.configure(state="normal")
         self.errors.delete("1.0", "end")
         self.errors.insert("1.0", "\n".join(lines))

@@ -52,6 +52,7 @@ class DashboardService:
             started = _now_text(self._clock())
             with self._lock:
                 previous = self._state.snapshot
+                previous_success = self._state.last_success_at
                 self._state = DashboardState(
                     snapshot=previous,
                     last_error=self._state.last_error,
@@ -82,31 +83,37 @@ class DashboardService:
                     )
                 return None
             finished = _now_text(self._clock())
+            all_failed = (
+                snapshot.targets_total > 0
+                and snapshot.targets_ok == 0
+            )
             with self._lock:
                 self._state = DashboardState(
                     snapshot=snapshot,
-                    last_error=None,
+                    last_error=(
+                        "所有 target 查询失败"
+                        if all_failed else None
+                    ),
                     last_started_at=started,
                     last_finished_at=finished,
                     refreshing=False,
                     paused=self._state.paused,
-                    last_success_at=finished,
+                    last_success_at=(
+                        previous_success
+                        if all_failed else finished
+                    ),
                     stale=False,
                 )
+            if all_failed:
+                return None
             return snapshot
         finally:
             self._refresh_lock.release()
 
     def set_paused(self, paused: bool) -> None:
         with self._lock:
-            state = self._state
-            self._state = DashboardState(
-                snapshot=state.snapshot,
-                last_error=state.last_error,
-                last_started_at=state.last_started_at,
-                last_finished_at=state.last_finished_at,
-                refreshing=state.refreshing,
-                paused=bool(paused),
+            self._state = replace(
+                self._state, paused=bool(paused)
             )
         if paused:
             self._paused_event.set()
@@ -236,13 +243,15 @@ def _is_stale(state, config, now: datetime) -> bool:
     if state.snapshot is None:
         return False
     if not state.last_success_at:
-        return True
+        return False
     try:
         success = datetime.fromisoformat(
             str(state.last_success_at).replace("Z", "+00:00")
         )
     except ValueError:
         return True
+    if success.tzinfo is None:
+        success = success.replace(tzinfo=timezone.utc)
     if now.tzinfo is None:
         now = now.replace(tzinfo=timezone.utc)
     age = (now - success.astimezone(timezone.utc)).total_seconds()

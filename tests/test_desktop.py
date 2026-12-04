@@ -9,6 +9,7 @@ from unittest.mock import patch
 from cloudgpu.cli import main
 from cloudgpu.dashboard import DashboardState
 from cloudgpu.desktop import (
+    desktop_error_lines,
     desktop_rows,
     desktop_status,
     main as desktop_main,
@@ -66,6 +67,15 @@ class DesktopRowsTests(unittest.TestCase):
     def test_price_none(self):
         rows = desktop_rows(state(price=None))
         self.assertEqual(rows[0][5], "-")
+
+    def test_error_lines(self):
+        current = state()
+        lines = desktop_error_lines(
+            DashboardState(
+                current.snapshot, "boom", "a", "b", False
+            )
+        )
+        self.assertEqual(lines, ["刷新失败: boom"])
 
     def test_stale_status(self):
         current = state()
