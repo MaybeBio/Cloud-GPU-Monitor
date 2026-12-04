@@ -8,6 +8,7 @@
   :root {
     --bg: #0f1115;
     --panel: #171a21;
+    --panel-2: #1c2029;
     --line: #2a2f3a;
     --text: #e6e8ec;
     --muted: #9aa3b2;
@@ -25,7 +26,7 @@
       "Segoe UI", "Noto Sans SC", sans-serif;
   }
   header {
-    padding: 20px 24px 12px;
+    padding: 20px 24px 10px;
     display: flex;
     flex-wrap: wrap;
     gap: 12px;
@@ -47,13 +48,59 @@
   .pill.warn { color: var(--warn); border-color: #6b4a12; }
   .pill.err { color: var(--err); border-color: #6b2424; }
   main { padding: 0 24px 32px; }
+  .cards {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+    gap: 10px;
+    margin-bottom: 14px;
+  }
+  .card {
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    padding: 10px 12px;
+  }
+  .card .label { color: var(--muted); font-size: 12px; }
+  .card .value {
+    font-size: 20px;
+    font-weight: 650;
+    margin-top: 2px;
+    font-variant-numeric: tabular-nums;
+  }
+  .stale-banner {
+    margin-bottom: 12px;
+    border: 1px solid #6b2424;
+    background: #2a1717;
+    color: #ffd0d0;
+    padding: 9px 12px;
+    border-radius: 8px;
+  }
+  [hidden] { display: none !important; }
+  .filters {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: end;
+    margin-bottom: 12px;
+  }
+  .field { display: flex; flex-direction: column; gap: 3px; }
+  .field label { color: var(--muted); font-size: 11px; }
+  input, select {
+    background: var(--panel);
+    color: var(--text);
+    border: 1px solid var(--line);
+    border-radius: 7px;
+    padding: 6px 8px;
+    font: inherit;
+  }
+  input[type="number"] { width: 90px; }
   .table-wrap {
     border: 1px solid var(--line);
     border-radius: 10px;
     overflow: auto;
     background: var(--panel);
   }
-  table { width: 100%; border-collapse: collapse; min-width: 760px; }
+  table { width: 100%; border-collapse: collapse; min-width: 820px; }
   th, td {
     padding: 9px 12px;
     text-align: left;
@@ -62,7 +109,7 @@
   }
   th {
     position: sticky; top: 0;
-    background: #1c2029;
+    background: var(--panel-2);
     color: var(--muted);
     font-weight: 600;
     font-size: 12px;
@@ -107,6 +154,41 @@
   <div class="pills" id="summary"></div>
 </header>
 <main>
+  <div class="stale-banner" id="stale-banner" hidden></div>
+  <div class="cards" id="cards"></div>
+  <div class="filters">
+    <div class="field"><label for="platform-filter">平台</label>
+      <select id="platform-filter"><option value="">全部</option></select>
+    </div>
+    <div class="field"><label for="target-filter">Target</label>
+      <select id="target-filter"><option value="">全部</option></select>
+    </div>
+    <div class="field"><label for="search-input">型号/地区</label>
+      <input id="search-input" type="search" placeholder="4090 / 西北">
+    </div>
+    <div class="field"><label for="min-free">最少空闲</label>
+      <input id="min-free" type="number" min="0" step="1" placeholder="0">
+    </div>
+    <div class="field"><label for="max-price">最高价/时</label>
+      <input id="max-price" type="number" min="0" step="0.01" placeholder="不限">
+    </div>
+    <div class="field"><label for="sort-select">排序</label>
+      <select id="sort-select">
+        <option value="price-asc">价格升序</option>
+        <option value="price-desc">价格降序</option>
+        <option value="free-desc">空闲降序</option>
+        <option value="target">Target</option>
+      </select>
+    </div>
+    <div class="field"><label for="interval-select">刷新</label>
+      <select id="interval-select">
+        <option value="2">2 秒</option>
+        <option value="5" selected>5 秒</option>
+        <option value="10">10 秒</option>
+        <option value="30">30 秒</option>
+      </select>
+    </div>
+  </div>
   <div class="table-wrap">
     <table>
       <thead>
@@ -124,6 +206,10 @@
   <div id="refresh-error"></div>
 </main>
 <script>
+const STORAGE_KEY = "cloudgpu.web.filters";
+let latest = null;
+let timer = null;
+
 function esc(value) {
   return String(value ?? "").replace(/[&<>"']/g, c => ({
     "&": "&amp;", "<": "&lt;", ">": "&gt;",
@@ -139,26 +225,128 @@ function freeText(offer) {
     ? "?" : offer.total;
   return `${offer.free}/${total}`;
 }
+function store() {
+  try {
+    return JSON.parse(localStorage.getItem(STORAGE_KEY) || "{}");
+  } catch (_) {
+    return {};
+  }
+}
+function save() {
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify({
+      platform: document.getElementById("platform-filter").value,
+      target: document.getElementById("target-filter").value,
+      search: document.getElementById("search-input").value,
+      minFree: document.getElementById("min-free").value,
+      maxPrice: document.getElementById("max-price").value,
+      sort: document.getElementById("sort-select").value,
+      interval: document.getElementById("interval-select").value
+    }));
+  } catch (_) {}
+}
+function restore() {
+  const saved = store();
+  ["platform", "target", "search", "minFree", "maxPrice", "sort", "interval"]
+    .forEach(key => {
+      const id = {
+        platform: "platform-filter", target: "target-filter",
+        search: "search-input", minFree: "min-free",
+        maxPrice: "max-price", sort: "sort-select",
+        interval: "interval-select"
+      }[key];
+      if (saved[key] !== undefined && saved[key] !== "") {
+        document.getElementById(id).value = saved[key];
+      }
+    });
+}
+function options(id, values, selected) {
+  const el = document.getElementById(id);
+  el.innerHTML = '<option value="">全部</option>' + values.map(v =>
+    `<option value="${esc(v)}">${esc(v)}</option>`
+  ).join("");
+  if (values.includes(selected)) el.value = selected;
+}
+function filtered(offers) {
+  const platform = document.getElementById("platform-filter").value;
+  const target = document.getElementById("target-filter").value;
+  const search = document.getElementById("search-input").value.trim().toLowerCase();
+  const minFree = Number(document.getElementById("min-free").value || 0);
+  const maxPriceRaw = document.getElementById("max-price").value;
+  const maxPrice = maxPriceRaw === "" ? null : Number(maxPriceRaw);
+  let rows = offers.filter(o =>
+    (!platform || o.platform === platform) &&
+    (!target || o.target === target) &&
+    (!search || `${o.gpu_model} ${o.display_name || ""} ${o.region || ""}`.toLowerCase().includes(search)) &&
+    (o.free >= minFree) &&
+    (maxPrice === null || (o.price_per_hour !== null && o.price_per_hour !== undefined && o.price_per_hour <= maxPrice))
+  );
+  const sort = document.getElementById("sort-select").value;
+  const priceKey = o => o.price_per_hour == null ? Infinity : o.price_per_hour;
+  if (sort === "price-asc") rows.sort((a, b) => priceKey(a) - priceKey(b));
+  if (sort === "price-desc") rows.sort((a, b) => {
+    const av = a.price_per_hour == null ? -Infinity : a.price_per_hour;
+    const bv = b.price_per_hour == null ? -Infinity : b.price_per_hour;
+    return bv - av;
+  });
+  if (sort === "free-desc") rows.sort((a, b) => b.free - a.free);
+  if (sort === "target") rows.sort((a, b) =>
+    `${a.target} ${a.platform} ${a.gpu_model}`.localeCompare(
+      `${b.target} ${b.platform} ${b.gpu_model}`));
+  return rows;
+}
 function render(data) {
+  latest = data;
   const offers = data.offers || [];
   const errors = data.errors || [];
   const ok = data.targets_ok || 0;
   const total = data.targets_total || 0;
-  const pills = [
+  const selectedPlatform = document.getElementById("platform-filter").value;
+  const selectedTarget = document.getElementById("target-filter").value;
+
+  options("platform-filter",
+    [...new Set(offers.map(o => o.platform))].sort(),
+    selectedPlatform);
+  options("target-filter",
+    [...new Set(offers.map(o => o.target))].sort(),
+    selectedTarget);
+
+  const rows = filtered(offers);
+  const freeSum = rows.reduce((sum, o) => sum + (o.free || 0), 0);
+  const prices = rows.map(o => o.price_per_hour)
+    .filter(v => v !== null && v !== undefined);
+  const minPrice = prices.length ? Math.min(...prices) : null;
+  document.getElementById("summary").innerHTML = [
     `<span class="pill ${ok > 0 ? "ok" : "err"}">target ${ok}/${total}</span>`,
     `<span class="pill ${errors.length ? "warn" : "ok"}">错误 ${errors.length}</span>`,
     `<span class="pill">${data.refreshing ? "刷新中" : "空闲"}</span>`
-  ];
-  document.getElementById("summary").innerHTML = pills.join("");
+  ].join("");
+  document.getElementById("cards").innerHTML = [
+    ["显示条目", rows.length],
+    ["空闲卡", freeSum],
+    ["最低价/时", minPrice === null ? "-" : price(minPrice)],
+    ["错误", errors.length]
+  ].map(([label, value]) =>
+    `<div class="card"><div class="label">${label}</div><div class="value">${esc(value)}</div></div>`
+  ).join("");
+
+  const stale = document.getElementById("stale-banner");
+  if (data.stale) {
+    stale.hidden = false;
+    stale.textContent = `数据已过期，最后成功刷新 ${data.last_success_at || "未知"}`;
+  } else {
+    stale.hidden = true;
+  }
+
   document.getElementById("updated").textContent =
     data.checked_at ? `检查时间 ${data.checked_at}` : "尚无成功快照";
 
   const body = document.getElementById("offers-body");
-  if (!offers.length) {
+  if (!rows.length) {
     body.innerHTML =
       '<tr><td colspan="8" class="empty">没有符合条件的空闲资源</td></tr>';
   } else {
-    body.innerHTML = offers.map(o => `
+    body.innerHTML = rows.map(o => `
       <tr>
         <td>${esc(o.target)}</td>
         <td>${esc(o.platform)}</td>
@@ -182,6 +370,15 @@ function render(data) {
     ? `<div class="refresh-error">刷新失败: ${esc(data.last_error)}</div>`
     : "";
 }
+function apply() {
+  save();
+  if (latest) render(latest);
+}
+function schedule() {
+  if (timer) clearInterval(timer);
+  const seconds = Number(document.getElementById("interval-select").value || 5);
+  timer = setInterval(load, Math.max(2, seconds) * 1000);
+}
 async function load() {
   try {
     const response = await fetch("/api/snapshot", {cache: "no-store"});
@@ -192,8 +389,15 @@ async function load() {
       `<div class="refresh-error">无法读取数据: ${esc(err.message)}</div>`;
   }
 }
+["platform-filter", "target-filter", "search-input", "min-free", "max-price", "sort-select"]
+  .forEach(id => document.getElementById(id).addEventListener("input", apply));
+document.getElementById("interval-select").addEventListener("change", () => {
+  save();
+  schedule();
+});
+restore();
+schedule();
 load();
-setInterval(load, 5000);
 </script>
 </body>
 </html>

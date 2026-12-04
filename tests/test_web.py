@@ -93,6 +93,8 @@ class WebServerTests(unittest.TestCase):
         self.assertEqual(payload["offers"][0]["target"], "a")
         self.assertEqual(payload["errors"][0]["target"], "b")
         self.assertEqual(payload["targets_ok"], 1)
+        self.assertFalse(payload["stale"])
+        self.assertIn("last_success_at", payload)
 
     def test_index_html(self):
         port = self.serve(FakeService(state()))
@@ -101,6 +103,12 @@ class WebServerTests(unittest.TestCase):
         text = body.decode("utf-8")
         self.assertIn("offers-body", text)
         self.assertIn("cloudgpu 空闲监控", text)
+        for element in (
+            "platform-filter", "target-filter", "search-input",
+            "min-free", "max-price", "sort-select",
+            "interval-select", "stale-banner", "cards",
+        ):
+            self.assertIn(element, text)
 
     def test_404(self):
         port = self.serve(FakeService(state()))
@@ -115,6 +123,7 @@ class WebServerTests(unittest.TestCase):
         payload = json.loads(body)
         self.assertEqual(payload["offers"], [])
         self.assertEqual(payload["errors"], [])
+        self.assertFalse(payload["stale"])
 
 
 class WebCliTests(unittest.TestCase):
