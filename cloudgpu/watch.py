@@ -39,9 +39,10 @@ class WatchState:
     ) -> str:
         if not region and not machine_id:
             return f"{platform}|{kind}|{model}"
+        machine = (machine_id or "").replace("|", "%7C")
         return (
             f"{platform}|{kind}|{region or ''}|{model}|"
-            f"{machine_id or ''}"
+            f"{machine}"
         )
 
     @staticmethod
@@ -306,6 +307,15 @@ def _available_body(offer: GpuOffer, checked_at: str) -> str:
         extra = offer.extra or {}
         if extra.get("highest_cuda_version"):
             lines.append(f"CUDA {extra['highest_cuda_version']}")
+        if extra.get("cpu_name"):
+            lines.append(f"CPU {extra['cpu_name']}")
+    if offer.platform == "gpugeek":
+        lines.append("GPUGeek 云端为规格级空闲数，非同机卡数")
+        if offer.price_per_hour is not None:
+            lines.append(
+                f"价格 ¥{offer.price_per_hour:.2f}/时/卡"
+            )
+        extra = offer.extra or {}
         if extra.get("cpu_name"):
             lines.append(f"CPU {extra['cpu_name']}")
     if offer.platform == "mornai":

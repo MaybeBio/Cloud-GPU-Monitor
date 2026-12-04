@@ -693,3 +693,70 @@ class FetchClosureTests(unittest.TestCase):
             self.assertEqual(
                 [event.kind for event in notifier.events], ["failure"]
             )
+
+
+def gpugeek_offer(free=1):
+    return GpuOffer(
+        platform="gpugeek",
+        service_kind="cloud",
+        gpu_model="A100-SXM4-80G",
+        display_name="A100-SXM4-80G",
+        description="AMD EPYC 7763",
+        gpu_memory_gb=80,
+        free=free,
+        total=8,
+        region="西北一区",
+        machine_id="qingyang-a|A100-SXM4-80G|AMD EPYC 7763|31c|127g|80g",
+        price_per_hour=6.01,
+        charge_type="payg",
+        url="https://gpugeek.com/computing-power-list",
+        checked_at="2026-12-04T12:00:00Z",
+        extra={"cpu_name": "AMD EPYC 7763"},
+    )
+
+
+class GPUGeekWatchTests(unittest.TestCase):
+    def test_inventory_key_escapes_machine_id_pipes(self):
+        key = WatchState.inventory_key(
+            "gpugeek",
+            "cloud",
+            "A100-SXM4-80G",
+            "西北一区",
+            "qingyang-a|A100-SXM4-80G|CPU|31c|127g|80g",
+        )
+        self.assertEqual(
+            key,
+            "gpugeek|cloud|西北一区|A100-SXM4-80G|"
+            "qingyang-a%7CA100-SXM4-80G%7CCPU%7C31c%7C127g%7C80g",
+        )
+        self.assertEqual(key.count("|"), 4)
+
+    def test_gpugeek_absent_spec_resets_with_escaped_key(self):
+        state = WatchState()
+        args = dict(
+            platform="gpugeek",
+            kinds=("cloud",),
+            gpu_patterns=(),
+            min_free=1,
+            checked_at="t",
+        )
+        evaluate_success([gpugeek_offer()], state, **args)
+        evaluate_success([], state, **args)
+        events = evaluate_success([gpugeek_offer()], state, **args)
+        self.assertEqual([e.kind for e in events], ["available"])
+
+    def test_gpugeek_body_mentions_spec_scope_price_and_cpu(self):
+        state = WatchState()
+        events = evaluate_success(
+            [gpugeek_offer()],
+            state,
+            platform="gpugeek",
+            kinds=("cloud",),
+            gpu_patterns=(),
+            min_free=1,
+            checked_at="t",
+        )
+        self.assertEqual(len(events), 1)
+        self.assertIn("规格级", events[0].body)
+        self.assertIn("¥6.01", events[0].body)
+        self.assertIn("AMD EPYC 7763", events[0].body)
