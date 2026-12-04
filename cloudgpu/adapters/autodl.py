@@ -11,7 +11,13 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Mapping, Optional
 
-from cloudgpu.errors import AdapterError, AuthFailedError, AuthRequiredError
+from cloudgpu.errors import (
+    AdapterError,
+    AuthFailedError,
+    AuthRequiredError,
+    OrderRejectedError,
+    OrderUncertainError,
+)
 from cloudgpu.models import AdapterCapabilities, GpuOffer, filter_offers
 
 Fetch = Callable[[str, str, dict, Optional[dict], float], object]
@@ -886,6 +892,99 @@ class AutoDLAdapter:
         return AutoDLQuote(
             price_info=dict(data),
             hourly_total=value / 1000,
+        )
+
+    def create_payg_order(
+        self,
+        *,
+        machine_id: str,
+        count: int,
+        image: AutoDLImage,
+        instance_name: str,
+        price_info: dict,
+    ) -> str:
+        if not isinstance(machine_id, str) or not machine_id:
+            raise ValueError("machine_id 不能为空")
+        if (
+            isinstance(count, bool)
+            or not isinstance(count, int)
+            or count < 1
+        ):
+            raise ValueError("count 必须是 >=1 的整数")
+        if not isinstance(instance_name, str) or not instance_name:
+            raise ValueError("instance_name 不能为空")
+        if image.kind not in ("base", "private"):
+            raise ValueError(f"未知镜像类型: {image.kind}")
+        if not isinstance(price_info, dict):
+            raise ValueError("price_info 必须是对象")
+
+        instance = {
+            "machine_id": machine_id,
+            "charge_type": "payg",
+            "req_gpu_amount": count,
+            "instance_name": instance_name,
+            "base_image_uuid": (
+                image.uuid if image.kind == "base" else ""
+            ),
+            "private_image_uuid": (
+                image.uuid if image.kind == "private" else ""
+            ),
+            "reproduction_uuid": "",
+            "cg_application_uuid": "",
+            "reproduction_id": 0,
+            "cg_application_info": {
+                "image_name": "",
+                "current_version_id": 0,
+                "current_version": "",
+                "image_id": 0,
+            },
+            "expand_data_disk": 0,
+        }
+        payload = {
+            "instance_info": instance,
+            "price_info": price_info,
+        }
+        headers = dict(self.HEADERS)
+        headers["Authorization"] = self._require_token()
+
+        try:
+            response = self._fetch(
+                "POST",
+                self.BASE_URL + "/order/instance/create/payg",
+                headers,
+                payload,
+                self.timeout,
+            )
+        except Exception as exc:
+            raise OrderUncertainError(
+                f"AutoDL 下单结果未知: {type(exc).__name__}"
+            ) from None
+
+        if not isinstance(response, dict):
+            raise OrderUncertainError(
+                "AutoDL 下单响应不是对象"
+            )
+        code = response.get("code")
+        message = response.get("msg")
+        if code == "Success":
+            data = response.get("data")
+            if not isinstance(data, str) or not data.strip():
+                raise OrderUncertainError(
+                    "AutoDL 下单响应缺少实例 ID"
+                )
+            return data
+        if code == "AuthorizeFailed":
+            raise AuthFailedError(message or "登录态失效")
+        if code == "MachineGpuNumUpdateFailed":
+            raise OrderRejectedError(
+                message or "库存已变化",
+                kind="sold_out",
+                code=code,
+            )
+        raise OrderRejectedError(
+            f"AutoDL 拒绝下单 {code}: {message or ''}",
+            kind="rejected",
+            code=code,
         )
 
     def list_instances(

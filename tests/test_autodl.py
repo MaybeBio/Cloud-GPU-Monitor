@@ -6,7 +6,13 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from cloudgpu.adapters.autodl import AutoDLAdapter
-from cloudgpu.errors import AdapterError, AuthFailedError, AuthRequiredError
+from cloudgpu.errors import (
+    AdapterError,
+    AuthFailedError,
+    AuthRequiredError,
+    OrderRejectedError,
+    OrderUncertainError,
+)
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -969,3 +975,103 @@ class OrderPrepTests(unittest.TestCase):
         adapter = AutoDLAdapter(token="tok", fetch=fetch, env={})
         with self.assertRaises(AdapterError):
             adapter.list_instances(page_size=1)
+
+
+class CreateOrderTests(unittest.TestCase):
+    def make(self, response):
+        return routed_adapter(
+            {"/order/instance/create/payg": response}
+        )
+
+    def image(self):
+        from cloudgpu.adapters.autodl import AutoDLImage
+
+        return AutoDLImage(
+            id="base:img",
+            label="PyTorch / 12.4",
+            kind="base",
+            uuid="img",
+            cuda="12.4",
+            cpu_arch="x86",
+            chip_corp="nvidia",
+            raw={},
+        )
+
+    def test_create_payg_order_payload_and_uuid(self):
+        adapter, calls = self.make(
+            {"code": "Success", "data": "instance-uuid"}
+        )
+        result = adapter.create_payg_order(
+            machine_id="m-1",
+            count=2,
+            image=self.image(),
+            instance_name="cloudgpu-1",
+            price_info={"origin_price": 4200},
+        )
+        self.assertEqual(result, "instance-uuid")
+        payload = calls[0][3]
+        info = payload["instance_info"]
+        self.assertEqual(info["machine_id"], "m-1")
+        self.assertEqual(info["req_gpu_amount"], 2)
+        self.assertEqual(info["instance_name"], "cloudgpu-1")
+        self.assertEqual(info["base_image_uuid"], "img")
+        self.assertEqual(info["private_image_uuid"], "")
+        self.assertEqual(
+            payload["price_info"], {"origin_price": 4200}
+        )
+
+    def test_sold_out_maps_to_rejected(self):
+        adapter, _ = self.make(
+            {
+                "code": "MachineGpuNumUpdateFailed",
+                "msg": "sold out",
+            }
+        )
+        with self.assertRaises(OrderRejectedError) as ctx:
+            adapter.create_payg_order(
+                machine_id="m-1",
+                count=1,
+                image=self.image(),
+                instance_name="cloudgpu-1",
+                price_info={"origin_price": 4200},
+            )
+        self.assertEqual(ctx.exception.kind, "sold_out")
+
+    def test_rejected_code_maps(self):
+        adapter, _ = self.make(
+            {"code": "NoPermission", "msg": "no"}
+        )
+        with self.assertRaises(OrderRejectedError) as ctx:
+            adapter.create_payg_order(
+                machine_id="m-1",
+                count=1,
+                image=self.image(),
+                instance_name="cloudgpu-1",
+                price_info={"origin_price": 4200},
+            )
+        self.assertEqual(ctx.exception.kind, "rejected")
+        self.assertEqual(ctx.exception.code, "NoPermission")
+
+    def test_transport_error_is_uncertain(self):
+        adapter, _ = self.make(TimeoutError("timeout"))
+        with self.assertRaises(OrderUncertainError):
+            adapter.create_payg_order(
+                machine_id="m-1",
+                count=1,
+                image=self.image(),
+                instance_name="cloudgpu-1",
+                price_info={"origin_price": 4200},
+            )
+
+    def test_empty_uuid_is_uncertain(self):
+        adapter, _ = self.make(
+            {"code": "Success", "data": None}
+        )
+        with self.assertRaises(OrderUncertainError):
+            adapter.create_payg_order(
+                machine_id="m-1",
+                count=1,
+                image=self.image(),
+                instance_name="cloudgpu-1",
+                price_info={"origin_price": 4200},
+            )
