@@ -427,6 +427,28 @@ class BmsTests(unittest.TestCase):
         with self.assertRaises(AdapterError):
             adapter.list_bms(min_available=0, page_size=2)
 
+    def test_repeated_page_raises(self):
+        items = load("gpugeek_bms_page1.json")["data"]["list"]
+        adapter, _ = make_adapter(
+            {
+                1: page(items[:2], total=4, pn=1, ps=2),
+                2: page(items[:2], total=4, pn=2, ps=2),
+            }
+        )
+        with self.assertRaises(AdapterError):
+            adapter.list_bms(min_available=0, page_size=2)
+
+    def test_total_changes_raises(self):
+        items = load("gpugeek_bms_page1.json")["data"]["list"]
+        adapter, _ = make_adapter(
+            {
+                1: page(items[:2], total=4, pn=1, ps=2),
+                2: page(items[2:], total=5, pn=2, ps=2),
+            }
+        )
+        with self.assertRaises(AdapterError):
+            adapter.list_bms(min_available=0, page_size=2)
+
     def test_dirty_data(self):
         def assert_bad(mutate):
             items = copy.deepcopy(

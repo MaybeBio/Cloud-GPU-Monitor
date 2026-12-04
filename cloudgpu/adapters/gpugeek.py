@@ -263,6 +263,7 @@ class GPUGeekAdapter:
             )
 
         all_items = list(items)
+        seen_pages = {_page_fingerprint(items)}
         page_number = 1
         while len(all_items) < total:
             page_number += 1
@@ -273,6 +274,12 @@ class GPUGeekAdapter:
             next_items, next_total, next_discount = (
                 self._fetch_page(path, page_number, page_size)
             )
+            fingerprint = _page_fingerprint(next_items)
+            if fingerprint in seen_pages:
+                raise AdapterError(
+                    "GPUGeek 分页出现重复页"
+                )
+            seen_pages.add(fingerprint)
             if next_total != total:
                 raise AdapterError(
                     "GPUGeek 分页期间总数发生变化"
@@ -444,6 +451,10 @@ class GPUGeekAdapter:
                 "raw": dict(item),
             },
         )
+
+
+def _page_fingerprint(items) -> str:
+    return json.dumps(items, sort_keys=True, ensure_ascii=False)
 
 
 def _parse_tags(response) -> dict:
