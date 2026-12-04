@@ -1628,6 +1628,7 @@ def _run_find(args, *, adapters=None, env=None) -> int:
         if items:
             _print_find_table(items)
         else:
+            _print_find_table([])
             print("没有符合条件的空闲资源")
         print(
             f"共 {len(items)} 条空闲，"

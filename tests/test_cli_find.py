@@ -269,3 +269,38 @@ class FindCliTests(unittest.TestCase):
             )
             self.assertEqual(code, 2)
             self.assertIn("错误", err)
+
+    def test_invalid_utf8_config_exit_two(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "bad.json"
+            path.write_bytes(b"\xff\xfe\x00")
+            code, _, err = run_cli(
+                ["find", "--config", str(path)],
+                {},
+            )
+            self.assertEqual(code, 2)
+            self.assertIn("错误", err)
+
+    def test_empty_result_prints_header(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "config.json"
+            path.write_text(
+                json.dumps(
+                    {
+                        "targets": [
+                            {
+                                "name": "mornai",
+                                "platform": "mornai",
+                            }
+                        ]
+                    }
+                ),
+                encoding="utf-8",
+            )
+            code, out, err = run_cli(
+                ["find", "--config", str(path)],
+                {"mornai": FakeMornAI([])},
+            )
+            self.assertEqual(code, 0)
+            self.assertIn("FREE/TOTAL", out)
+            self.assertIn("没有符合条件的空闲资源", out)

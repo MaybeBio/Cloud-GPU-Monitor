@@ -62,7 +62,7 @@ def load_config(path) -> AppConfig:
     path = Path(path).expanduser()
     try:
         raw = path.read_text(encoding="utf-8")
-    except OSError as exc:
+    except (OSError, UnicodeDecodeError) as exc:
         raise ConfigError(f"读取配置失败: {exc}") from None
     try:
         data = json.loads(raw)

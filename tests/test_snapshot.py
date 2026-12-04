@@ -213,6 +213,45 @@ class SnapshotTests(unittest.TestCase):
         self.assertEqual(snapshot.items[0].target, "first")
         self.assertEqual(snapshot.targets_ok, 2)
 
+    def test_dedupe_keeps_different_machine_ids(self):
+        offers = [
+            make_offer(
+                platform="matpool",
+                model="NVIDIA RTX 4090",
+                kind="machine",
+                region="13区",
+                machine_id="m-1",
+                price=3.0,
+            ),
+            make_offer(
+                platform="matpool",
+                model="NVIDIA RTX 4090",
+                kind="machine",
+                region="13区",
+                machine_id="m-2",
+                price=3.0,
+            ),
+        ]
+        snapshot = collect_snapshot(
+            config(
+                [
+                    target(
+                        "p", "matpool", gpu="4090", region="13区"
+                    )
+                ]
+            ),
+            adapters={"matpool": FakeMatpool(offers)},
+            clock=self.clock(),
+        )
+        self.assertEqual(len(snapshot.items), 2)
+        self.assertEqual(
+            {
+                item.offer.machine_id
+                for item in snapshot.items
+            },
+            {"m-1", "m-2"},
+        )
+
     def test_platform_filter_limits_targets(self):
         mornai = FakeMornAI([make_offer()])
         matpool = FakeMatpool(
@@ -276,6 +315,31 @@ class SnapshotTests(unittest.TestCase):
             {item.offer.service_kind for item in snapshot.items},
             {"cloud", "container"},
         )
+
+    def test_multi_kind_partial_failure_discards_target(self):
+        fake = FakeMornAI()
+
+        def list_offers(*, kind=None):
+            if kind == "container":
+                raise AdapterError("container down")
+            return [make_offer(kind="cloud")]
+
+        fake.list_offers = list_offers
+        snapshot = collect_snapshot(
+            config(
+                [
+                    target(
+                        "both", "mornai", kind="both", gpu=("4090",)
+                    )
+                ]
+            ),
+            adapters={"mornai": fake},
+            clock=self.clock(),
+        )
+        self.assertEqual(snapshot.targets_ok, 0)
+        self.assertEqual(snapshot.items, ())
+        self.assertEqual(len(snapshot.errors), 1)
+        self.assertIn("container down", snapshot.errors[0].error)
 
     def test_target_filters_apply(self):
         fake = FakeMornAI(
