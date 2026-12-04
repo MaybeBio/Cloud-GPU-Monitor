@@ -129,6 +129,7 @@ class FakeGPUGeek:
 
     def __init__(self):
         self.calls = []
+        self.scan_calls = []
 
     def list_models(self):
         return [
@@ -138,27 +139,35 @@ class FakeGPUGeek:
     def list_regions(self):
         return [{"name": "西北一区", "count": 1}]
 
+    def _offer(self):
+        return GpuOffer(
+            platform="gpugeek",
+            service_kind="cloud",
+            gpu_model="A100-SXM4-80G",
+            display_name="A100-SXM4-80G",
+            description="AMD EPYC 7763",
+            gpu_memory_gb=80,
+            free=1,
+            total=8,
+            region="西北一区",
+            machine_id="qingyang-a|A100-SXM4-80G|AMD EPYC 7763|31c|127g|80g",
+            price_per_hour=6.01,
+            charge_type="payg",
+            url="https://gpugeek.com/computing-power-list",
+            checked_at="2026-12-04T12:00:00Z",
+            extra={"cpu_name": "AMD EPYC 7763"},
+        )
+
     def list_offers(self, **kwargs):
+        if (
+            kwargs.get("min_free") == 0
+            and kwargs.get("gpu_model") is None
+            and kwargs.get("region") is None
+        ):
+            self.scan_calls.append(kwargs)
+            return [self._offer()]
         self.calls.append(kwargs)
-        return [
-            GpuOffer(
-                platform="gpugeek",
-                service_kind="cloud",
-                gpu_model="A100-SXM4-80G",
-                display_name="A100-SXM4-80G",
-                description="AMD EPYC 7763",
-                gpu_memory_gb=80,
-                free=1,
-                total=8,
-                region="西北一区",
-                machine_id="qingyang-a|A100-SXM4-80G|AMD EPYC 7763|31c|127g|80g",
-                price_per_hour=6.01,
-                charge_type="payg",
-                url="https://gpugeek.com/computing-power-list",
-                checked_at="2026-12-04T12:00:00Z",
-                extra={"cpu_name": "AMD EPYC 7763"},
-            )
-        ]
+        return [self._offer()]
 
 
 def write_gpugeek_config(directory, state_file):

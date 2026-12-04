@@ -738,6 +738,9 @@ class GPUGeekWatchTests(unittest.TestCase):
             kinds=("cloud",),
             gpu_patterns=(),
             min_free=1,
+            reset_prefixes=(
+                "gpugeek|cloud|西北一区|A100-SXM4-80G|",
+            ),
             checked_at="t",
         )
         evaluate_success([gpugeek_offer()], state, **args)

@@ -4,6 +4,7 @@ from cloudgpu.adapters.autodl import AutoDLGpu, AutoDLRegion
 from cloudgpu.config import AppConfig, TargetConfig
 from cloudgpu.errors import AuthRequiredError
 from cloudgpu.jobs import build_jobs
+from cloudgpu.models import GpuOffer
 
 
 class RecordingNotifier:
@@ -149,11 +150,35 @@ class FakeMatpool:
         return []
 
 
+def gpugeek_offer():
+    return GpuOffer(
+        platform="gpugeek",
+        service_kind="cloud",
+        gpu_model="A100-SXM4-80G",
+        display_name="A100-SXM4-80G",
+        description="AMD EPYC 7763",
+        gpu_memory_gb=80,
+        free=0,
+        total=8,
+        region="西北一区",
+        machine_id="qingyang-a|A100-SXM4-80G|CPU|31c|127g|80g",
+        price_per_hour=6.01,
+        charge_type="payg",
+        url="https://gpugeek.com/computing-power-list",
+        checked_at="t",
+        extra={"region_name": "西北地区", "dc_id": "qingyang-a"},
+    )
+
+
 class FakeGPUGeek:
     platform = "gpugeek"
 
-    def __init__(self):
+    def __init__(self, offers=None):
         self.calls = []
+        self.scan_calls = []
+        self.offers = (
+            [gpugeek_offer()] if offers is None else list(offers)
+        )
         self.model_calls = 0
         self.region_calls = 0
 
@@ -168,6 +193,13 @@ class FakeGPUGeek:
         return [{"name": "西北一区", "count": 1}]
 
     def list_offers(self, **kwargs):
+        if (
+            kwargs.get("min_free") == 0
+            and kwargs.get("gpu_model") is None
+            and kwargs.get("region") is None
+        ):
+            self.scan_calls.append(kwargs)
+            return list(self.offers)
         self.calls.append(("offers", kwargs))
         return []
 
@@ -565,6 +597,7 @@ class BuildJobsTests(unittest.TestCase):
             job.reset_prefixes,
             ("gpugeek|cloud|西北一区|A100-SXM4-80G|",),
         )
+        self.assertEqual(len(gg.scan_calls), 1)
         job.fetch_offers("cloud")
         call = gg.calls[0][1]
         self.assertEqual(call["gpu_model"], "A100")
@@ -583,6 +616,7 @@ class BuildJobsTests(unittest.TestCase):
         self.assertEqual(
             jobs[0].reset_prefixes, ("gpugeek|cloud|",)
         )
+        self.assertEqual(gg.scan_calls, [])
         self.assertEqual(gg.model_calls, 0)
         self.assertEqual(gg.region_calls, 0)
 
@@ -596,8 +630,9 @@ class BuildJobsTests(unittest.TestCase):
             jobs[0].reset_prefixes,
             ("gpugeek|cloud|西北一区|",),
         )
+        self.assertEqual(len(gg.scan_calls), 1)
         self.assertEqual(gg.model_calls, 0)
-        self.assertEqual(gg.region_calls, 1)
+        self.assertEqual(gg.region_calls, 0)
 
     def test_gpugeek_prefix_gpu_only(self):
         gg = FakeGPUGeek()
@@ -609,7 +644,51 @@ class BuildJobsTests(unittest.TestCase):
             jobs[0].reset_prefixes,
             ("gpugeek|cloud|西北一区|A100-SXM4-80G|",),
         )
-        self.assertEqual(gg.model_calls, 1)
+        self.assertEqual(len(gg.scan_calls), 1)
+        self.assertEqual(gg.model_calls, 0)
+        self.assertEqual(gg.region_calls, 0)
+
+    def test_gpugeek_prefix_region_aliases(self):
+        for alias in ("西北地区", "qingyang-a"):
+            with self.subTest(alias=alias):
+                gg = FakeGPUGeek()
+                jobs, _ = self.make_jobs(
+                    [target("gpugeek", "gpugeek", region=alias)],
+                    adapters={"gpugeek": gg},
+                )
+                self.assertEqual(
+                    jobs[0].reset_prefixes,
+                    ("gpugeek|cloud|西北一区|",),
+                )
+
+    def test_gpugeek_prefix_gpu_and_region_alias(self):
+        gg = FakeGPUGeek()
+        jobs, _ = self.make_jobs(
+            [
+                target(
+                    "gpugeek",
+                    "gpugeek",
+                    gpu="A100",
+                    region="qingyang-a",
+                )
+            ],
+            adapters={"gpugeek": gg},
+        )
+        self.assertEqual(
+            jobs[0].reset_prefixes,
+            ("gpugeek|cloud|西北一区|A100-SXM4-80G|",),
+        )
+
+    def test_gpugeek_prefix_falls_back_to_catalog_without_offers(self):
+        gg = FakeGPUGeek(offers=[])
+        jobs, _ = self.make_jobs(
+            [target("gpugeek", "gpugeek", region="西北一区")],
+            adapters={"gpugeek": gg},
+        )
+        self.assertEqual(
+            jobs[0].reset_prefixes,
+            ("gpugeek|cloud|西北一区|",),
+        )
         self.assertEqual(gg.region_calls, 1)
 
     def test_gpugeek_unknown_model_or_region_raises(self):

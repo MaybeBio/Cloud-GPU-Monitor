@@ -387,6 +387,69 @@ def _gpugeek_prefixes(adapter, gpu, region) -> tuple:
     if not gpu and not region:
         return ("gpugeek|cloud|",)
 
+    offers = adapter.list_offers(min_free=0)
+    if not offers:
+        return _gpugeek_catalog_prefixes(adapter, gpu, region)
+
+    region_names = None
+    if region:
+        region_names = sorted(
+            {
+                offer.region
+                for offer in offers
+                if _gpugeek_region_matches(offer, region)
+            }
+        )
+        if not region_names:
+            raise ValueError(f"GPUGeek 地区不存在: {region}")
+
+    model_names = None
+    if gpu:
+        model_names = sorted(
+            {
+                offer.gpu_model
+                for offer in offers
+                if gpu.casefold() in offer.gpu_model.casefold()
+            }
+        )
+        if not model_names:
+            raise ValueError(f"GPUGeek 型号不存在: {gpu}")
+
+    if region_names is not None and model_names is None:
+        return tuple(
+            f"gpugeek|cloud|{name}|"
+            for name in region_names
+        )
+
+    if region_names is None:
+        region_names = sorted(
+            {
+                offer.region
+                for offer in offers
+                if offer.region
+            }
+        )
+        if not region_names:
+            raise ValueError("GPUGeek 没有可用地区")
+
+    return tuple(
+        f"gpugeek|cloud|{region_name}|{model}|"
+        for region_name in region_names
+        for model in model_names
+    )
+
+
+def _gpugeek_region_matches(offer, pattern: str) -> bool:
+    extra = offer.extra or {}
+    haystack = (
+        f"{offer.region or ''} "
+        f"{extra.get('region_name') or ''} "
+        f"{extra.get('dc_id') or ''}"
+    ).casefold()
+    return pattern.casefold() in haystack
+
+
+def _gpugeek_catalog_prefixes(adapter, gpu, region) -> tuple:
     region_names = None
     if region:
         regions = adapter.list_regions()
