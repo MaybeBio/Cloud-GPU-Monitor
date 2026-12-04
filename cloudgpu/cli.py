@@ -14,6 +14,7 @@ from cloudgpu.adapters.gpushare import (
     GpuShareAdapter,
     is_valid_cuda_version,
 )
+from cloudgpu.adapters.matpool import MatpoolAdapter
 from cloudgpu.adapters.mornai import MornAIAdapter
 from cloudgpu.config import ConfigError, load_config
 from cloudgpu.errors import (
@@ -320,6 +321,43 @@ def build_parser() -> argparse.ArgumentParser:
     gongji_regions = gongji_sub.add_parser("regions", help="地区目录")
     gongji_regions.add_argument("--json", action="store_true")
     gongji_regions.add_argument("--token-file", default=None)
+
+    matpool = subparsers.add_parser(
+        "matpool", help="矩池云只读查询"
+    )
+    matpool_sub = matpool.add_subparsers(
+        dest="matpool_command",
+        required=True,
+    )
+
+    matpool_machines = matpool_sub.add_parser(
+        "machines", help="机器明细"
+    )
+    matpool_machines.add_argument("--gpu", default=None)
+    matpool_machines.add_argument("--region", default=None)
+    matpool_machines.add_argument(
+        "--min-free", type=int, default=1, metavar="N"
+    )
+    matpool_machines.add_argument(
+        "--max-price", type=float, default=None, metavar="N"
+    )
+    matpool_machines.add_argument(
+        "--min-vram", type=float, default=None, metavar="N"
+    )
+    matpool_machines.add_argument(
+        "--min-ram", type=float, default=None, metavar="N"
+    )
+    matpool_machines.add_argument("--json", action="store_true")
+
+    matpool_models = matpool_sub.add_parser(
+        "models", help="型号目录"
+    )
+    matpool_models.add_argument("--json", action="store_true")
+
+    matpool_regions = matpool_sub.add_parser(
+        "regions", help="地区目录"
+    )
+    matpool_regions.add_argument("--json", action="store_true")
     return parser
 
 
@@ -355,6 +393,8 @@ def main(
         return _run_gpushare(args, adapter=adapter, env=env)
     if args.command == "gongji":
         return _run_gongji(args, adapter=adapter, env=env)
+    if args.command == "matpool":
+        return _run_matpool(args, adapter=adapter)
     return 2
 
 
@@ -1077,6 +1117,138 @@ def _run_autodl(args, *, adapter=None, env=None) -> int:
         print(f"错误: {exc}", file=sys.stderr)
         return 2
     return 0
+
+
+def _run_matpool(args, *, adapter=None) -> int:
+    active = adapter or MatpoolAdapter()
+    command = args.matpool_command
+
+    try:
+        if command == "machines":
+            if args.min_free < 0:
+                print(
+                    "错误: --min-free 不能为负数",
+                    file=sys.stderr,
+                )
+                return 2
+            for name, value in (
+                ("max-price", args.max_price),
+                ("min-vram", args.min_vram),
+                ("min-ram", args.min_ram),
+            ):
+                if value is not None and value < 0:
+                    print(
+                        f"错误: --{name} 不能为负数",
+                        file=sys.stderr,
+                    )
+                    return 2
+            offers = active.list_machines(
+                gpu_model=args.gpu,
+                region=args.region,
+                min_free=args.min_free,
+                max_price=args.max_price,
+                min_vram_gb=args.min_vram,
+                min_ram_gb=args.min_ram,
+            )
+            if args.json:
+                print(
+                    json.dumps(
+                        {
+                            "platform": "matpool",
+                            "kind": "machine",
+                            "offers": [
+                                offer.to_dict() for offer in offers
+                            ],
+                        },
+                        ensure_ascii=False,
+                    )
+                )
+            else:
+                _print_matpool_machines(offers)
+        elif command == "models":
+            models = active.list_models()
+            if args.json:
+                print(
+                    json.dumps(
+                        {"platform": "matpool", "models": models},
+                        ensure_ascii=False,
+                    )
+                )
+            else:
+                _print_matpool_models(models)
+        elif command == "regions":
+            regions = active.list_regions()
+            if args.json:
+                print(
+                    json.dumps(
+                        {"platform": "matpool", "regions": regions},
+                        ensure_ascii=False,
+                    )
+                )
+            else:
+                _print_matpool_regions(regions)
+        else:
+            return 2
+    except AdapterError as exc:
+        print(f"错误: {exc}", file=sys.stderr)
+        return 3
+    except ValueError as exc:
+        print(f"错误: {exc}", file=sys.stderr)
+        return 2
+    return 0
+
+
+def _print_matpool_machines(offers) -> None:
+    print(
+        f"{'MACHINE':<10} {'GPU':<20} {'REGION':<10} "
+        f"{'FREE/TOTAL':>10} {'PRICE':>8} {'VRAM':>6} "
+        f"{'RAM/GPU':>8} {'CPU':>4}"
+    )
+    print(
+        f"{'-' * 10} {'-' * 20} {'-' * 10} {'-' * 10} "
+        f"{'-' * 8} {'-' * 6} {'-' * 8} {'-' * 4}"
+    )
+    for offer in offers:
+        extra = offer.extra or {}
+        price = (
+            f"¥{offer.price_per_hour:.2f}"
+            if offer.price_per_hour is not None
+            else "-"
+        )
+        total = offer.total if offer.total is not None else "?"
+        vram = (
+            f"{offer.gpu_memory_gb}G"
+            if offer.gpu_memory_gb is not None
+            else "-"
+        )
+        ram = extra.get("ram_per_gpu_gb")
+        ram_text = f"{ram}G" if ram is not None else "-"
+        print(
+            f"{(offer.machine_id or '-'):<10} {offer.gpu_model:<20} "
+            f"{(offer.region or '-'):<10} "
+            f"{f'{offer.free}/{total}':>10} {price:>8} "
+            f"{vram:>6} {ram_text:>8} "
+            f"{str(extra.get('cpu_cores', '-')):>4}"
+        )
+
+
+def _print_matpool_models(models) -> None:
+    print(f"{'MODEL':<24} {'COUNT':>6} {'MIN_PRICE':>10}")
+    print(f"{'-' * 24} {'-' * 6} {'-' * 10}")
+    for item in models:
+        price = (
+            f"¥{item['min_price']:.2f}"
+            if item.get("min_price") is not None
+            else "-"
+        )
+        print(f"{item['name']:<24} {item['count']:>6} {price:>10}")
+
+
+def _print_matpool_regions(regions) -> None:
+    print(f"{'REGION':<16} {'COUNT':>6}")
+    print(f"{'-' * 16} {'-' * 6}")
+    for item in regions:
+        print(f"{item['name']:<16} {item['count']:>6}")
 
 
 def _run_gongji(args, *, adapter=None, env=None) -> int:

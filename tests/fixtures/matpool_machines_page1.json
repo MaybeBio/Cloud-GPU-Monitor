@@ -1,0 +1,66 @@
+{
+  "code": 0,
+  "msg": "",
+  "pagination": {
+    "total": 2,
+    "numPages": 1,
+    "page": 1,
+    "perPage": 100
+  },
+  "machines": [
+    {
+      "agentId": 117,
+      "domain": 0,
+      "gpu": {"available": 7, "total": 32, "max": 7},
+      "hardware": {
+        "priceMillicent": 55000,
+        "discountPriceMillicent": 55000,
+        "gpu": {
+          "gpuName": "NVIDIA A16",
+          "gpuRamMB": 15105,
+          "driver": "510.108.03",
+          "maxCUDAVer": "",
+          "tflops": 2.19
+        },
+        "machine": {
+          "cpuName": "Intel(R) Xeon(R) Gold 5318Y CPU @ 2.10GHz",
+          "totalCPUCores": 96,
+          "ramMB": 14336,
+          "totalRAMMB": 524288,
+          "diskGB": 100,
+          "pcieVer": "4",
+          "motherboardName": "NF5468M6"
+        }
+      },
+      "isProprietary": false,
+      "resourceID": 2970
+    },
+    {
+      "agentId": 98,
+      "domain": 16,
+      "gpu": {"available": 1, "total": 8, "max": 1},
+      "hardware": {
+        "priceMillicent": 90000,
+        "discountPriceMillicent": 85000,
+        "gpu": {
+          "gpuName": "NVIDIA RTX A2000",
+          "gpuRamMB": 12047,
+          "driver": "580.76.05",
+          "maxCUDAVer": "",
+          "tflops": 3.9
+        },
+        "machine": {
+          "cpuName": "Intel(R) Xeon(R) CPU E5-2678 v3 @ 2.50GHz",
+          "totalCPUCores": 48,
+          "ramMB": 30720,
+          "totalRAMMB": 262144,
+          "diskGB": 100,
+          "pcieVer": "3",
+          "motherboardName": "X10DRG-O"
+        }
+      },
+      "isProprietary": false,
+      "resourceID": 2000
+    }
+  ]
+}

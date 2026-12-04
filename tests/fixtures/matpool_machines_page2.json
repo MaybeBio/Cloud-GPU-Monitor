@@ -1,0 +1,39 @@
+{
+  "code": 0,
+  "msg": "",
+  "pagination": {
+    "total": 3,
+    "numPages": 2,
+    "page": 2,
+    "perPage": 2
+  },
+  "machines": [
+    {
+      "agentId": 106,
+      "domain": 16,
+      "gpu": {"available": 0, "total": 8, "max": 0},
+      "hardware": {
+        "priceMillicent": 90000,
+        "discountPriceMillicent": 90000,
+        "gpu": {
+          "gpuName": "NVIDIA RTX A2000",
+          "gpuRamMB": 12047,
+          "driver": "550.144.03",
+          "maxCUDAVer": "",
+          "tflops": 3.9
+        },
+        "machine": {
+          "cpuName": "Intel(R) Xeon(R) CPU E5-2680 v4 @ 2.40GHz",
+          "totalCPUCores": 56,
+          "ramMB": 30720,
+          "totalRAMMB": 262144,
+          "diskGB": 100,
+          "pcieVer": "3",
+          "motherboardName": "X10DRG-O"
+        }
+      },
+      "isProprietary": false,
+      "resourceID": 2100
+    }
+  ]
+}
