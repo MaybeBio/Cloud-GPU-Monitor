@@ -616,7 +616,7 @@ def build_parser() -> argparse.ArgumentParser:
     tui.add_argument("--config", default=None)
 
     web = subparsers.add_parser(
-        "web", help="可选本地调试面板（非最终形态）"
+        "web", help="Linux Web 监控面板（本机/局域网）"
     )
     web.add_argument("--config", default=None)
     web.add_argument("--host", default="127.0.0.1")
@@ -625,7 +625,7 @@ def build_parser() -> argparse.ArgumentParser:
     web.add_argument("--allow-lan", action="store_true")
 
     desktop = subparsers.add_parser(
-        "desktop", help="Windows 桌面程序（Linux 请用 tui）"
+        "desktop", help="Windows GUI（Linux 请用 tui/web）"
     )
     desktop.add_argument("--config", default=None)
     return parser
