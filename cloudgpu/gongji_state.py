@@ -26,8 +26,6 @@ class GongjiPendingStore:
         self._clock = clock or (
             lambda: datetime.now(timezone.utc)
         )
-        if not self.path.exists():
-            self._save({"entries": []})
 
     def all(self) -> list:
         return list(self._load()["entries"])
@@ -183,6 +181,10 @@ class GongjiPendingStore:
             json.dumps(data, ensure_ascii=False, indent=2),
             encoding="utf-8",
         )
+        try:
+            tmp.chmod(0o600)
+        except OSError:
+            pass
         os.replace(tmp, self.path)
         try:
             self.path.chmod(0o600)
@@ -207,8 +209,6 @@ class GongjiTtlStore:
         self._clock = clock or (
             lambda: datetime.now(timezone.utc)
         )
-        if not self.path.exists():
-            self._save({"entries": {}})
 
     def all(self) -> list:
         data = self._load()
@@ -266,19 +266,32 @@ class GongjiTtlStore:
             data = json.loads(
                 self.path.read_text(encoding="utf-8")
             )
-        except (OSError, json.JSONDecodeError):
-            return {"entries": {}}
+        except (OSError, json.JSONDecodeError) as exc:
+            raise GongjiStateError(
+                f"共绩 TTL 台账损坏: {self.path}: {exc}"
+            ) from None
         if not isinstance(data, dict) or not isinstance(
             data.get("entries"), dict
         ):
-            return {"entries": {}}
+            raise GongjiStateError(
+                f"共绩 TTL 台账结构非法: {self.path}"
+            )
         clean = {}
         for key, entry in data["entries"].items():
+            if not str(key).isdigit():
+                raise GongjiStateError(
+                    f"共绩 TTL 台账 task_id 非法: {key}"
+                )
             if (
-                isinstance(entry, dict)
-                and isinstance(entry.get("expire_at"), (int, float))
+                not isinstance(entry, dict)
+                or not isinstance(
+                    entry.get("expire_at"), (int, float)
+                )
             ):
-                clean[str(key)] = entry
+                raise GongjiStateError(
+                    f"共绩 TTL 台账条目非法: {key}"
+                )
+            clean[str(key)] = entry
         return {"entries": clean}
 
     def _save(self, data: dict) -> None:
@@ -287,6 +300,10 @@ class GongjiTtlStore:
             json.dumps(data, ensure_ascii=False, indent=2),
             encoding="utf-8",
         )
+        try:
+            tmp.chmod(0o600)
+        except OSError:
+            pass
         os.replace(tmp, self.path)
         try:
             self.path.chmod(0o600)

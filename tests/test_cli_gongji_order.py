@@ -255,6 +255,51 @@ class GongjiInstanceCliTests(unittest.TestCase):
             42,
         )
 
+    def test_stop_noninteractive_requires_force(self):
+        fake = self.make()
+        code, _, err = run_cli(
+            ["gongji", "stop", "1"], fake, self.env
+        )
+        self.assertEqual(code, 2)
+        self.assertIn("--force", err)
+
+    def test_tasks_resolve_not_created(self):
+        fake = self.make()
+        fake.create_error = TaskUncertainError("timeout")
+        code, _, _ = run_cli(
+            self.deploy_args("--execute"),
+            fake,
+            self.env,
+        )
+        self.assertEqual(code, 4)
+        name = GongjiPendingStore(
+            self.pending_path
+        ).all()[0]["name"]
+        code, out, _ = run_cli(
+            [
+                "gongji", "tasks",
+                "--resolve", name, "--not-created",
+                "--json",
+            ],
+            fake,
+            self.env,
+        )
+        self.assertEqual(code, 0)
+        payload = json.loads(out)
+        self.assertEqual(
+            payload["pending"][0]["status"], "not_created"
+        )
+
+    def test_tasks_resolve_requires_flag(self):
+        fake = self.make()
+        code, _, err = run_cli(
+            ["gongji", "tasks", "--resolve", "x"],
+            fake,
+            self.env,
+        )
+        self.assertEqual(code, 2)
+        self.assertIn("--not-created", err)
+
     def test_ttl_sweep_dry_run_and_execute(self):
         fake = self.make()
         ttl = GongjiTtlStore(self.ttl_path)

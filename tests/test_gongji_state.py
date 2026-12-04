@@ -120,3 +120,17 @@ class TtlTests(unittest.TestCase):
         self.assertEqual(
             oct(self.path.stat().st_mode & 0o777), "0o600"
         )
+
+    def test_corrupt_raises(self):
+        store = self.make()
+        store.register(42, 3600, "cloudgpu-1")
+        self.path.write_text("{bad", encoding="utf-8")
+        with self.assertRaises(GongjiStateError):
+            store.all()
+
+    def test_does_not_create_file_on_init(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        path = Path(self.tmp.name) / "ttl.json"
+        GongjiTtlStore(path, clock=clock())
+        self.assertFalse(path.exists())

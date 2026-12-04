@@ -14,6 +14,7 @@ from cloudgpu.errors import (
     AdapterError,
     AuthFailedError,
     AuthRequiredError,
+    TaskNotFoundError,
     TaskRejectedError,
     TaskUncertainError,
 )
@@ -134,7 +135,11 @@ class GongjiAdapter:
         body = (
             "{}"
             if payload is None
-            else json.dumps(payload, ensure_ascii=False)
+            else json.dumps(
+                payload,
+                ensure_ascii=False,
+                separators=(",", ":"),
+            )
         )
         sign_path = path
         if method == "GET" and params:
@@ -432,7 +437,9 @@ class GongjiAdapter:
             )
         )
         if not data:
-            raise AdapterError(f"共绩任务不存在: {task_id}")
+            raise TaskNotFoundError(
+                f"共绩任务不存在: {task_id}"
+            )
         return data
 
     def create_task(
@@ -769,7 +776,11 @@ def _http_json(
 ) -> object:
     body = None
     if payload is not None:
-        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        body = json.dumps(
+            payload,
+            ensure_ascii=False,
+            separators=(",", ":"),
+        ).encode("utf-8")
 
     request = urllib.request.Request(
         url,

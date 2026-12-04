@@ -6,6 +6,8 @@ from datetime import datetime, timezone
 
 from cloudgpu.errors import (
     AdapterError,
+    AuthFailedError,
+    TaskNotFoundError,
     TaskRejectedError,
     TaskUncertainError,
 )
@@ -77,17 +79,11 @@ def prepare_deploy(
     offers = adapter.list_resources(
         gpu_model=gpu_model,
         region=region,
-        min_free=count,
+        min_free=1,
     )
     for candidate in offers[:5]:
         price = candidate.price_per_hour
         if price is None:
-            continue
-        hourly_total = price * count
-        if (
-            max_hourly is not None
-            and hourly_total > max_hourly
-        ):
             continue
         mark_info = (candidate.extra or {}).get("mark")
         if not isinstance(mark_info, dict):
@@ -98,6 +94,15 @@ def prepare_deploy(
             not isinstance(mark, str)
             or not mark
             or not isinstance(resource, dict)
+        ):
+            continue
+        resource_count = _resource_gpu_count(resource)
+        if resource_count is None or resource_count != count:
+            continue
+        hourly_total = price * resource_count
+        if (
+            max_hourly is not None
+            and hourly_total > max_hourly
         ):
             continue
         name = _unique_name(pending, name_prefix, clock)
@@ -133,7 +138,7 @@ def execute_deploy(
     offers = adapter.list_resources(
         gpu_model=plan.gpu_model,
         region=plan.region,
-        min_free=plan.count,
+        min_free=1,
     )
     offer = next(
         (
@@ -154,6 +159,7 @@ def execute_deploy(
         raise NoResourceError(
             "提交前复核失败: 报价超过 --max-hourly"
         )
+    hourly_total = offer.price_per_hour * plan.count
 
     pending.add_submitting(
         name=plan.task_name,
@@ -173,6 +179,9 @@ def execute_deploy(
     except TaskRejectedError as exc:
         pending.mark_rejected(plan.task_name, str(exc))
         raise
+    except AuthFailedError as exc:
+        pending.mark_rejected(plan.task_name, str(exc))
+        raise
     except TaskUncertainError as exc:
         pending.mark_unknown(plan.task_name, str(exc))
         raise
@@ -188,7 +197,7 @@ def execute_deploy(
         "task_id": task_id,
         "task_name": plan.task_name,
         "status": "created",
-        "hourly_total": plan.hourly_total,
+        "hourly_total": hourly_total,
     }
 
 
@@ -249,6 +258,9 @@ def sweep_ttl(adapter, ttl, *, execute=False) -> dict:
             adapter.stop_task(task_id)
             ttl.unregister(task_id)
             stats["stopped"] += 1
+        except TaskNotFoundError:
+            ttl.unregister(task_id)
+            stats["ended"] += 1
         except Exception:
             stats["failed"] += 1
     return stats
@@ -273,6 +285,17 @@ def _mark_id(offer):
     if not isinstance(mark_info, dict):
         return None
     return mark_info.get("mark")
+
+
+def _resource_gpu_count(resource):
+    value = resource.get("gpu_count")
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, int)
+        or value <= 0
+    ):
+        return None
+    return value
 
 
 def _unique_name(pending, prefix: str, clock) -> str:

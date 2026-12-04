@@ -15,6 +15,7 @@ from cloudgpu.errors import (
     AdapterError,
     AuthFailedError,
     AuthRequiredError,
+    TaskNotFoundError,
     TaskRejectedError,
     TaskUncertainError,
 )
@@ -531,3 +532,49 @@ class GongjiTaskTests(unittest.TestCase):
                 {"task_id": 1},
             ],
         )
+
+
+    def test_task_detail_missing_data(self):
+        adapter, _ = routed_adapter(
+            {
+                "/api/deployment/task/detail": {
+                    "code": "0000",
+                    "data": {},
+                }
+            }
+        )
+        with self.assertRaises(TaskNotFoundError):
+            adapter.task_detail(1)
+
+    def test_create_non_json_is_uncertain(self):
+        adapter, _ = routed_adapter(
+            {"/api/deployment/task/create": "not-json"}
+        )
+        with self.assertRaises(TaskUncertainError):
+            adapter.create_task(
+                task_name="x", image="img", ports=[8080],
+                mark="m", resource={},
+            )
+
+    def test_signature_body_matches_transmitted(self):
+        key = FakeSigningKey()
+        adapter, calls = routed_adapter(
+            {
+                "/api/deployment/task/create": {
+                    "code": "0000",
+                    "data": {"task_id": 42},
+                }
+            },
+            private_key=key,
+        )
+        adapter.create_task(
+            task_name="x", image="img", ports=[8080],
+            mark="m", resource={"gpu_count": 1},
+        )
+        signed = key.calls[0].decode().split("\n", 4)[4]
+        transmitted = json.dumps(
+            calls[0][3],
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
+        self.assertEqual(signed, transmitted)

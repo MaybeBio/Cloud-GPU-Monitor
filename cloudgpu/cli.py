@@ -49,6 +49,7 @@ from cloudgpu.gongji_deploy import (
 )
 from cloudgpu.gongji_state import (
     GongjiPendingStore,
+    GongjiStateError,
     GongjiTtlStore,
 )
 from cloudgpu.jobs import build_jobs
@@ -410,6 +411,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     gongji_tasks.add_argument(
         "--reconcile", action="store_true"
+    )
+    gongji_tasks.add_argument(
+        "--resolve", default=None, metavar="NAME"
+    )
+    gongji_tasks.add_argument(
+        "--not-created", action="store_true"
     )
     gongji_tasks.add_argument("--json", action="store_true")
     gongji_tasks.add_argument("--token-file", default=None)
@@ -1962,10 +1969,18 @@ def _run_gongji_instance(args, *, active, env) -> int:
             lazy_sweep(active, ttl)
 
         if command == "tasks":
+            if args.resolve is not None:
+                if not args.not_created:
+                    print(
+                        "错误: --resolve 需要 --not-created",
+                        file=sys.stderr,
+                    )
+                    return 2
+                pending.resolve_not_created(args.resolve)
             pending_rows = (
                 reconcile_pending(active, pending, ttl)
                 if args.reconcile
-                else None
+                else (pending.all() if args.resolve else None)
             )
             tasks = active.list_tasks(status=args.status)
             if args.json:
@@ -2062,9 +2077,9 @@ def _run_gongji_instance(args, *, active, env) -> int:
                 )
         elif command in ("pause", "resume", "stop"):
             if command == "stop" and not args.force:
-                if args.json:
+                if args.json or not sys.stdin.isatty():
                     print(
-                        "错误: JSON 模式 stop 必须 --force",
+                        "错误: 非交互环境 stop 必须 --force",
                         file=sys.stderr,
                     )
                     return 2
@@ -2163,6 +2178,9 @@ def _run_gongji_instance(args, *, active, env) -> int:
     except AuthFailedError as exc:
         print(f"错误: {exc}", file=sys.stderr)
         return 3
+    except (GongjiStateError, LockError) as exc:
+        print(f"错误: {exc}", file=sys.stderr)
+        return 3
     except (DeployBlockedError, ValueError) as exc:
         print(f"错误: {exc}", file=sys.stderr)
         return 2
@@ -2224,12 +2242,12 @@ def _print_gongji_tasks(rows) -> None:
     )
     for row in rows:
         print(
-            f"{row.get('task_id', '-'):>6} "
-            f"{row.get('task_name', ''):<28} "
-            f"{row.get('status', ''):<10} "
-            f"{row.get('gpu_name', ''):<12} "
-            f"{row.get('points', ''):>6} "
-            f"{row.get('url', '')}"
+            f"{(row.get('task_id') or '-'):>6} "
+            f"{(row.get('task_name') or ''):<28} "
+            f"{(row.get('status') or ''):<10} "
+            f"{(row.get('gpu_name') or ''):<12} "
+            f"{(row.get('points') or ''):>6} "
+            f"{row.get('url') or ''}"
         )
 
 

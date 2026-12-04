@@ -33,3 +33,7 @@ class TaskRejectedError(AdapterError):
 
 class TaskUncertainError(AdapterError):
     """任务创建请求可能已到达平台，但无法确认结果。"""
+
+
+class TaskNotFoundError(AdapterError):
+    """平台明确表示任务不存在。"""
