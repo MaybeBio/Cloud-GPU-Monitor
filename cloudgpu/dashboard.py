@@ -1,0 +1,194 @@
+from __future__ import annotations
+
+import random
+import threading
+from dataclasses import dataclass
+from datetime import datetime, timezone
+
+from cloudgpu.snapshot import collect_snapshot
+
+
+@dataclass(frozen=True)
+class DashboardState:
+    snapshot: object = None
+    last_error: object = None
+    last_started_at: object = None
+    last_finished_at: object = None
+    refreshing: bool = False
+
+
+class DashboardService:
+    def __init__(
+        self,
+        config,
+        *,
+        adapters=None,
+        env=None,
+        clock=None,
+        sleeper=None,
+        random_func=None,
+    ) -> None:
+        self.config = config
+        self.adapters = adapters
+        self.env = env
+        self._clock = clock or (
+            lambda: datetime.now(timezone.utc)
+        )
+        self._random = random_func or random.random
+        self._lock = threading.Lock()
+        self._state = DashboardState()
+        self._stop_event = threading.Event()
+        self._thread = None
+
+    def refresh(self):
+        started = _now_text(self._clock())
+        with self._lock:
+            previous = self._state.snapshot
+            self._state = DashboardState(
+                snapshot=previous,
+                last_error=self._state.last_error,
+                last_started_at=started,
+                last_finished_at=self._state.last_finished_at,
+                refreshing=True,
+            )
+        try:
+            snapshot = collect_snapshot(
+                self.config,
+                adapters=self.adapters,
+                env=self.env,
+            )
+        except Exception as exc:
+            with self._lock:
+                self._state = DashboardState(
+                    snapshot=previous,
+                    last_error=str(exc),
+                    last_started_at=started,
+                    last_finished_at=_now_text(self._clock()),
+                    refreshing=False,
+                )
+            return None
+        with self._lock:
+            self._state = DashboardState(
+                snapshot=snapshot,
+                last_error=None,
+                last_started_at=started,
+                last_finished_at=_now_text(self._clock()),
+                refreshing=False,
+            )
+        return snapshot
+
+    def start(self) -> None:
+        if self._thread is not None and self._thread.is_alive():
+            return
+        self._stop_event.clear()
+        self._thread = threading.Thread(
+            target=self._run, daemon=True
+        )
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop_event.set()
+        thread = self._thread
+        if (
+            thread is not None
+            and thread is not threading.current_thread()
+        ):
+            thread.join(timeout=2.0)
+        self._thread = None
+
+    def state(self) -> DashboardState:
+        with self._lock:
+            return self._state
+
+    def next_delay(self) -> float:
+        return max(
+            0.0,
+            float(self.config.interval)
+            + self._random() * float(self.config.jitter),
+        )
+
+    def _run(self) -> None:
+        self.refresh()
+        while not self._stop_event.wait(self.next_delay()):
+            self.refresh()
+
+
+def snapshot_rows(snapshot) -> list:
+    if snapshot is None:
+        return []
+    rows = []
+    for item in snapshot.items:
+        offer = item.offer
+        rows.append(
+            {
+                "target": item.target,
+                "platform": offer.platform,
+                "service_kind": offer.service_kind,
+                "gpu_model": offer.gpu_model,
+                "region": offer.region,
+                "free": offer.free,
+                "total": offer.total,
+                "price_per_hour": offer.price_per_hour,
+                "gpu_memory_gb": offer.gpu_memory_gb,
+                "machine_id": offer.machine_id,
+            }
+        )
+    return rows
+
+
+def snapshot_payload(state: DashboardState) -> dict:
+    snapshot = state.snapshot
+    if snapshot is None:
+        offers = []
+        errors = []
+        checked_at = None
+        targets_ok = 0
+        targets_total = 0
+    else:
+        offers = [
+            {
+                **item.offer.to_dict(),
+                "target": item.target,
+            }
+            for item in snapshot.items
+        ]
+        errors = [
+            {
+                "target": error.target,
+                "platform": error.platform,
+                "error": error.error,
+            }
+            for error in snapshot.errors
+        ]
+        checked_at = snapshot.checked_at
+        targets_ok = snapshot.targets_ok
+        targets_total = snapshot.targets_total
+    return {
+        "checked_at": checked_at,
+        "targets_ok": targets_ok,
+        "targets_total": targets_total,
+        "offers": offers,
+        "errors": errors,
+        "last_error": state.last_error,
+        "last_started_at": state.last_started_at,
+        "last_finished_at": state.last_finished_at,
+        "refreshing": state.refreshing,
+    }
+
+
+def format_price(value) -> str:
+    if value is None:
+        return "-"
+    return f"¥{value:.2f}"
+
+
+def format_free(free, total) -> str:
+    return f"{free}/{total if total is not None else '?'}"
+
+
+def _now_text(value: datetime) -> str:
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc).strftime(
+        "%Y-%m-%dT%H:%M:%SZ"
+    )
