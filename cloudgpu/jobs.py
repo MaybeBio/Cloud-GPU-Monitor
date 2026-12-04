@@ -3,6 +3,7 @@ from __future__ import annotations
 from cloudgpu.adapters.autodl import AutoDLAdapter
 from cloudgpu.adapters.gongji import GongjiAdapter
 from cloudgpu.adapters.gpushare import GpuShareAdapter
+from cloudgpu.adapters.matpool import MatpoolAdapter
 from cloudgpu.adapters.mornai import MornAIAdapter
 from cloudgpu.notify import CompositeNotifier, build_notifiers
 from cloudgpu.watch import WatchJob, _credential_hint
@@ -33,6 +34,8 @@ def build_jobs(
                 adapters[platform] = GpuShareAdapter(
                     token_file=token_file, env=env
                 )
+            elif platform == "matpool":
+                adapters[platform] = MatpoolAdapter()
             else:
                 adapters[platform] = GongjiAdapter(
                     token_file=token_file, env=env
@@ -82,6 +85,8 @@ def build_jobs(
             job = _gongji_job(
                 target, adapter, notifier, token_file
             )
+        elif target.platform == "matpool":
+            job = _matpool_job(target, adapter, notifier)
         else:
             job = _gpushare_job(
                 target, adapter, notifier, token_file
@@ -271,6 +276,77 @@ def _gongji_prefixes(adapter, gpu, region) -> tuple:
 
     return tuple(
         f"gongji|region|{region_name}|{model}|"
+        for region_name in region_names
+        for model in model_names
+    )
+
+
+def _matpool_job(target, adapter, notifier) -> WatchJob:
+    options = target.options
+    gpu = options.get("gpu")
+    region = options.get("region")
+    min_free = options["min_free"]
+    reset_prefixes = _matpool_prefixes(adapter, gpu, region)
+
+    return WatchJob(
+        name=target.name,
+        platform="matpool",
+        kinds=("machine",),
+        gpu_patterns=(gpu,) if gpu else (),
+        min_free=min_free,
+        fetch_offers=lambda kind: adapter.list_machines(
+            gpu_model=gpu,
+            region=region,
+            min_free=min_free,
+            max_price=options.get("max_price"),
+            min_vram_gb=options.get("min_vram"),
+            min_ram_gb=options.get("min_ram"),
+        ),
+        reset_prefixes=reset_prefixes,
+        notifier=notifier,
+    )
+
+
+def _matpool_prefixes(adapter, gpu, region) -> tuple:
+    if not gpu and not region:
+        return ("matpool|machine|",)
+
+    region_names = None
+    if region:
+        regions = adapter.list_regions()
+        region_names = [
+            item["name"]
+            for item in regions
+            if region.casefold() in item["name"].casefold()
+        ]
+        if not region_names:
+            raise ValueError(f"矩池云地区不存在: {region}")
+
+    model_names = None
+    if gpu:
+        models = adapter.list_models()
+        model_names = [
+            item["name"]
+            for item in models
+            if gpu.casefold() in item["name"].casefold()
+        ]
+        if not model_names:
+            raise ValueError(f"矩池云型号不存在: {gpu}")
+
+    if region_names is not None and model_names is None:
+        return tuple(
+            f"matpool|machine|{name}|"
+            for name in region_names
+        )
+
+    if region_names is None:
+        regions = adapter.list_regions()
+        region_names = [item["name"] for item in regions]
+        if not region_names:
+            raise ValueError("矩池云没有可用地区")
+
+    return tuple(
+        f"matpool|machine|{region_name}|{model}|"
         for region_name in region_names
         for model in model_names
     )

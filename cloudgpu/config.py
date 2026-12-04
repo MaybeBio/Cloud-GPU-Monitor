@@ -13,7 +13,13 @@ class ConfigError(ValueError):
     """配置文件缺失、语法错误或字段非法。"""
 
 
-KNOWN_PLATFORMS = {"mornai", "autodl", "gpushare", "gongji"}
+KNOWN_PLATFORMS = {
+    "mornai",
+    "autodl",
+    "gpushare",
+    "gongji",
+    "matpool",
+}
 TOP_LEVEL_KEYS = {
     "interval",
     "jitter",
@@ -195,7 +201,7 @@ def _parse_target(item, index: int, platforms: dict) -> TargetConfig:
             "gpu": gpu,
             "min_free": min_free,
         }
-    elif platform == "gongji":
+    elif platform in ("gongji", "matpool"):
         allowed = COMMON_TARGET_KEYS | {
             "gpu",
             "region",

@@ -85,6 +85,70 @@ class FakeGongji:
         ]
 
 
+class FakeMatpool:
+    platform = "matpool"
+
+    def __init__(self):
+        self.calls = []
+
+    def list_models(self):
+        return [
+            {
+                "name": "NVIDIA GeForce RTX 4090",
+                "count": 1,
+                "min_price": 2.2,
+            }
+        ]
+
+    def list_regions(self):
+        return [{"name": "13区", "count": 1}]
+
+    def list_machines(self, **kwargs):
+        self.calls.append(kwargs)
+        return [
+            GpuOffer(
+                platform="matpool",
+                service_kind="machine",
+                gpu_model="NVIDIA GeForce RTX 4090",
+                display_name="NVIDIA GeForce RTX 4090",
+                description="Xeon",
+                gpu_memory_gb=24,
+                free=1,
+                total=8,
+                region="13区",
+                machine_id="2794",
+                price_per_hour=2.2,
+                url="https://matpool.com/host-market/gpu",
+                checked_at="2026-12-04T12:00:00Z",
+            )
+        ]
+
+
+def write_matpool_config(directory, state_file):
+    path = Path(directory) / "matpool-config.json"
+    path.write_text(
+        json.dumps(
+            {
+                "interval": 30,
+                "jitter": 5,
+                "state_file": str(state_file),
+                "notify": ["terminal"],
+                "targets": [
+                    {
+                        "name": "matpool-4090",
+                        "platform": "matpool",
+                        "gpu": "4090",
+                        "region": "13区",
+                    }
+                ],
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    return path
+
+
 def write_gongji_config(directory, state_file):
     path = Path(directory) / "gongji-config.json"
     path.write_text(
@@ -350,6 +414,28 @@ class ConfigWatchCliTests(unittest.TestCase):
             )
             self.assertEqual(code, 2)
             self.assertIn("gongji.token", err)
+
+    def test_matpool_config_once_json(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            config = write_matpool_config(
+                tmp, Path(tmp) / "state.json"
+            )
+            fake = FakeMatpool()
+            code, out, _ = run_cli(
+                [
+                    "watch", "--config", str(config),
+                    "--once", "--json", "--quiet",
+                ],
+                {"matpool": fake},
+            )
+            self.assertEqual(code, 0)
+            payload = json.loads(out)
+            self.assertEqual(
+                payload["jobs"][0]["name"], "matpool-4090"
+            )
+            self.assertEqual(len(payload["jobs"][0]["events"]), 1)
+            self.assertEqual(fake.calls[0]["gpu_model"], "4090")
+            self.assertEqual(fake.calls[0]["region"], "13区")
 
     def test_notify_override_accepted(self):
         with tempfile.TemporaryDirectory() as tmp:

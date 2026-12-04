@@ -122,6 +122,33 @@ class FakeGongji:
         return []
 
 
+class FakeMatpool:
+    platform = "matpool"
+
+    def __init__(self):
+        self.calls = []
+        self.model_calls = 0
+        self.region_calls = 0
+
+    def list_models(self):
+        self.model_calls += 1
+        return [
+            {
+                "name": "NVIDIA GeForce RTX 4090",
+                "count": 1,
+                "min_price": 2.2,
+            }
+        ]
+
+    def list_regions(self):
+        self.region_calls += 1
+        return [{"name": "13区", "count": 1}]
+
+    def list_machines(self, **kwargs):
+        self.calls.append(("machines", kwargs))
+        return []
+
+
 def target(name, platform, notify=None, **options):
     options.setdefault("min_free", 1)
     return TargetConfig(name, platform, options, notify)
@@ -409,6 +436,87 @@ class BuildJobsTests(unittest.TestCase):
             self.make_jobs(
                 [target("gongji", "gongji", region="不存在")],
                 adapters={"gongji": FakeGongji()},
+            )
+
+    def test_builds_matpool_job(self):
+        mp = FakeMatpool()
+        jobs, _ = self.make_jobs(
+            [
+                target(
+                    "matpool-4090",
+                    "matpool",
+                    gpu="4090",
+                    region="13区",
+                    max_price=3,
+                    min_vram=24,
+                    min_ram=8,
+                )
+            ],
+            adapters={"matpool": mp},
+        )
+        job = jobs[0]
+        self.assertEqual(job.kinds, ("machine",))
+        self.assertEqual(job.gpu_patterns, ("4090",))
+        self.assertEqual(
+            job.reset_prefixes,
+            ("matpool|machine|13区|NVIDIA GeForce RTX 4090|",),
+        )
+        job.fetch_offers("machine")
+        call = mp.calls[0][1]
+        self.assertEqual(call["gpu_model"], "4090")
+        self.assertEqual(call["region"], "13区")
+        self.assertEqual(call["min_free"], 1)
+        self.assertEqual(call["max_price"], 3)
+        self.assertEqual(call["min_vram_gb"], 24)
+        self.assertEqual(call["min_ram_gb"], 8)
+
+    def test_matpool_prefix_no_filter(self):
+        mp = FakeMatpool()
+        jobs, _ = self.make_jobs(
+            [target("matpool", "matpool")],
+            adapters={"matpool": mp},
+        )
+        self.assertEqual(
+            jobs[0].reset_prefixes, ("matpool|machine|",)
+        )
+        self.assertEqual(mp.model_calls, 0)
+        self.assertEqual(mp.region_calls, 0)
+
+    def test_matpool_prefix_region_only(self):
+        mp = FakeMatpool()
+        jobs, _ = self.make_jobs(
+            [target("matpool", "matpool", region="13区")],
+            adapters={"matpool": mp},
+        )
+        self.assertEqual(
+            jobs[0].reset_prefixes, ("matpool|machine|13区|",)
+        )
+        self.assertEqual(mp.model_calls, 0)
+        self.assertEqual(mp.region_calls, 1)
+
+    def test_matpool_prefix_gpu_only(self):
+        mp = FakeMatpool()
+        jobs, _ = self.make_jobs(
+            [target("matpool", "matpool", gpu="4090")],
+            adapters={"matpool": mp},
+        )
+        self.assertEqual(
+            jobs[0].reset_prefixes,
+            ("matpool|machine|13区|NVIDIA GeForce RTX 4090|",),
+        )
+        self.assertEqual(mp.model_calls, 1)
+        self.assertEqual(mp.region_calls, 1)
+
+    def test_matpool_unknown_model_or_region_raises(self):
+        with self.assertRaises(ValueError):
+            self.make_jobs(
+                [target("matpool", "matpool", gpu="不存在")],
+                adapters={"matpool": FakeMatpool()},
+            )
+        with self.assertRaises(ValueError):
+            self.make_jobs(
+                [target("matpool", "matpool", region="不存在")],
+                adapters={"matpool": FakeMatpool()},
             )
 
     def test_gpushare_no_filter_skips_catalog_scans(self):
