@@ -609,6 +609,11 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="TEXT",
     )
     find.add_argument("--json", action="store_true")
+
+    tui = subparsers.add_parser(
+        "tui", help="Linux 终端监控面板"
+    )
+    tui.add_argument("--config", default=None)
     return parser
 
 
@@ -650,6 +655,8 @@ def main(
         return _run_gpugeek(args, adapter=adapter)
     if args.command == "find":
         return _run_find(args, adapters=adapters, env=env)
+    if args.command == "tui":
+        return _run_tui(args, adapters=adapters, env=env)
     return 2
 
 
@@ -1725,6 +1732,32 @@ def _print_gpugeek_regions(regions) -> None:
     print(f"{'-' * 16} {'-' * 6}")
     for item in regions:
         print(f"{item['name']:<16} {item['count']:>6}")
+
+
+def _run_tui(args, *, adapters=None, env=None) -> int:
+    path = _display_config_path(args.config)
+    try:
+        config = load_config(path)
+    except ConfigError as exc:
+        print(f"错误: {exc}", file=sys.stderr)
+        return 2
+    from cloudgpu.tui import run_tui
+
+    try:
+        return run_tui(
+            config,
+            config_path=str(path),
+            adapters=adapters,
+            env=env,
+        )
+    except KeyboardInterrupt:
+        return 0
+
+
+def _display_config_path(value):
+    if value:
+        return Path(value).expanduser()
+    return Path.home() / ".cloudgpu" / "config.json"
 
 
 def _run_find(args, *, adapters=None, env=None) -> int:
