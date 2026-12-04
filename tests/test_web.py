@@ -1,0 +1,136 @@
+import io
+import json
+import threading
+import unittest
+import urllib.error
+import urllib.request
+from contextlib import redirect_stderr, redirect_stdout
+from types import SimpleNamespace
+
+from cloudgpu.cli import main
+from cloudgpu.dashboard import DashboardState
+from cloudgpu.models import GpuOffer
+from cloudgpu.snapshot import Snapshot, SnapshotError, SnapshotItem
+from cloudgpu.web import create_web_server
+
+
+def offer():
+    return GpuOffer(
+        platform="autodl",
+        service_kind="machine",
+        gpu_model="RTX 4090",
+        display_name="RTX 4090",
+        description="",
+        gpu_memory_gb=24,
+        free=1,
+        total=8,
+        region="西北B区",
+        machine_id="m-1",
+        price_per_hour=2.5,
+        url="https://example.com",
+        checked_at="2026-12-04T12:00:00Z",
+        extra={},
+    )
+
+
+class FakeService:
+    def __init__(self, state):
+        self._state = state
+        self.started = False
+        self.stopped = False
+
+    def state(self):
+        return self._state
+
+    def start(self):
+        self.started = True
+
+    def stop(self):
+        self.stopped = True
+
+
+def state():
+    snap = Snapshot(
+        items=(SnapshotItem("a", offer()),),
+        errors=(SnapshotError("b", "autodl", "缺少 token"),),
+        checked_at="t",
+        targets_ok=1,
+        targets_total=2,
+    )
+    return DashboardState(snap, None, "a", "b", False)
+
+
+class WebServerTests(unittest.TestCase):
+    def serve(self, service):
+        server = create_web_server(service, port=0)
+        thread = threading.Thread(
+            target=server.serve_forever, daemon=True
+        )
+        thread.start()
+        self.addCleanup(server.shutdown)
+        self.addCleanup(server.server_close)
+        self.addCleanup(thread.join, 1)
+        return server.server_address[1]
+
+    def get(self, port, path):
+        opener = urllib.request.build_opener(
+            urllib.request.ProxyHandler({})
+        )
+        with opener.open(
+            f"http://127.0.0.1:{port}{path}", timeout=4
+        ) as response:
+            return response.status, response.read()
+
+    def test_snapshot_json(self):
+        port = self.serve(FakeService(state()))
+        status, body = self.get(port, "/api/snapshot")
+        self.assertEqual(status, 200)
+        payload = json.loads(body)
+        self.assertEqual(payload["offers"][0]["target"], "a")
+        self.assertEqual(payload["errors"][0]["target"], "b")
+        self.assertEqual(payload["targets_ok"], 1)
+
+    def test_index_html(self):
+        port = self.serve(FakeService(state()))
+        status, body = self.get(port, "/")
+        self.assertEqual(status, 200)
+        text = body.decode("utf-8")
+        self.assertIn("offers-body", text)
+        self.assertIn("cloudgpu 空闲监控", text)
+
+    def test_404(self):
+        port = self.serve(FakeService(state()))
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            self.get(port, "/missing")
+        self.assertEqual(ctx.exception.code, 404)
+
+    def test_no_snapshot_json(self):
+        port = self.serve(FakeService(DashboardState()))
+        status, body = self.get(port, "/api/snapshot")
+        self.assertEqual(status, 200)
+        payload = json.loads(body)
+        self.assertEqual(payload["offers"], [])
+        self.assertEqual(payload["errors"], [])
+
+
+class WebCliTests(unittest.TestCase):
+    def test_non_loopback_requires_allow_lan(self):
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = main(
+                [
+                    "web", "--config", "/missing.json",
+                    "--host", "0.0.0.0",
+                ]
+            )
+        self.assertEqual(code, 2)
+        self.assertIn("allow-lan", err.getvalue())
+
+    def test_missing_config_exit_two(self):
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = main(
+                ["web", "--config", "/missing.json"]
+            )
+        self.assertEqual(code, 2)
+        self.assertIn("错误", err.getvalue())

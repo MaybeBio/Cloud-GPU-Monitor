@@ -614,6 +614,15 @@ def build_parser() -> argparse.ArgumentParser:
         "tui", help="Linux 终端监控面板"
     )
     tui.add_argument("--config", default=None)
+
+    web = subparsers.add_parser(
+        "web", help="本地 Web 监控面板"
+    )
+    web.add_argument("--config", default=None)
+    web.add_argument("--host", default="127.0.0.1")
+    web.add_argument("--port", type=int, default=8787)
+    web.add_argument("--no-open", action="store_true")
+    web.add_argument("--allow-lan", action="store_true")
     return parser
 
 
@@ -657,6 +666,8 @@ def main(
         return _run_find(args, adapters=adapters, env=env)
     if args.command == "tui":
         return _run_tui(args, adapters=adapters, env=env)
+    if args.command == "web":
+        return _run_web(args, adapters=adapters, env=env)
     return 2
 
 
@@ -1750,6 +1761,38 @@ def _run_tui(args, *, adapters=None, env=None) -> int:
             adapters=adapters,
             env=env,
         )
+    except KeyboardInterrupt:
+        return 0
+
+
+def _run_web(args, *, adapters=None, env=None) -> int:
+    from cloudgpu.web import _is_loopback, run_web
+
+    if not args.allow_lan and not _is_loopback(args.host):
+        print(
+            "错误: 非 loopback 地址需要 --allow-lan",
+            file=sys.stderr,
+        )
+        return 2
+    path = _display_config_path(args.config)
+    try:
+        config = load_config(path)
+    except ConfigError as exc:
+        print(f"错误: {exc}", file=sys.stderr)
+        return 2
+    try:
+        return run_web(
+            config,
+            host=args.host,
+            port=args.port,
+            open_browser=not args.no_open,
+            allow_lan=args.allow_lan,
+            adapters=adapters,
+            env=env,
+        )
+    except (OSError, ValueError) as exc:
+        print(f"错误: {exc}", file=sys.stderr)
+        return 2
     except KeyboardInterrupt:
         return 0
 

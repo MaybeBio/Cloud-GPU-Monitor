@@ -1,0 +1,199 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>cloudgpu 空闲监控</title>
+<style>
+  :root {
+    --bg: #0f1115;
+    --panel: #171a21;
+    --line: #2a2f3a;
+    --text: #e6e8ec;
+    --muted: #9aa3b2;
+    --accent: #6ea8fe;
+    --ok: #3ddc97;
+    --warn: #ffb020;
+    --err: #ff6b6b;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font: 14px/1.5 ui-sans-serif, system-ui, -apple-system,
+      "Segoe UI", "Noto Sans SC", sans-serif;
+  }
+  header {
+    padding: 20px 24px 12px;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px;
+    align-items: baseline;
+    justify-content: space-between;
+  }
+  h1 { margin: 0; font-size: 20px; font-weight: 650; }
+  .muted { color: var(--muted); }
+  .pills { display: flex; flex-wrap: wrap; gap: 8px; }
+  .pill {
+    border: 1px solid var(--line);
+    background: var(--panel);
+    border-radius: 999px;
+    padding: 3px 10px;
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .pill.ok { color: var(--ok); border-color: #1f5c45; }
+  .pill.warn { color: var(--warn); border-color: #6b4a12; }
+  .pill.err { color: var(--err); border-color: #6b2424; }
+  main { padding: 0 24px 32px; }
+  .table-wrap {
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    overflow: auto;
+    background: var(--panel);
+  }
+  table { width: 100%; border-collapse: collapse; min-width: 760px; }
+  th, td {
+    padding: 9px 12px;
+    text-align: left;
+    border-bottom: 1px solid var(--line);
+    white-space: nowrap;
+  }
+  th {
+    position: sticky; top: 0;
+    background: #1c2029;
+    color: var(--muted);
+    font-weight: 600;
+    font-size: 12px;
+    letter-spacing: .02em;
+  }
+  tr:last-child td { border-bottom: 0; }
+  td.num { text-align: right; font-variant-numeric: tabular-nums; }
+  td.gpu { font-weight: 600; }
+  td.price { color: var(--accent); }
+  .empty { padding: 28px 12px; text-align: center; color: var(--muted); }
+  .errors { margin-top: 16px; }
+  .errors h2 { font-size: 13px; color: var(--muted); margin: 0 0 8px; }
+  .errors ul { margin: 0; padding: 0; list-style: none; }
+  .errors li {
+    border-left: 3px solid var(--err);
+    background: var(--panel);
+    padding: 7px 10px;
+    margin-bottom: 6px;
+    border-radius: 0 6px 6px 0;
+    color: #ffd0d0;
+    overflow-wrap: anywhere;
+  }
+  .refresh-error {
+    margin-top: 14px;
+    border: 1px solid #6b2424;
+    background: #2a1717;
+    color: #ffd0d0;
+    padding: 8px 10px;
+    border-radius: 8px;
+  }
+  @media (max-width: 640px) {
+    header, main { padding-left: 14px; padding-right: 14px; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <h1>cloudgpu 空闲监控</h1>
+    <div class="muted" id="updated">等待数据…</div>
+  </div>
+  <div class="pills" id="summary"></div>
+</header>
+<main>
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Target</th><th>平台</th><th>型号</th><th>地区</th>
+          <th>空闲</th><th>价格/时</th><th>显存</th><th>规格/机器</th>
+        </tr>
+      </thead>
+      <tbody id="offers-body">
+        <tr><td colspan="8" class="empty">等待第一次刷新…</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <div class="errors" id="errors"></div>
+  <div id="refresh-error"></div>
+</main>
+<script>
+function esc(value) {
+  return String(value ?? "").replace(/[&<>"']/g, c => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;",
+    "\"": "&quot;", "'": "&#39;"
+  }[c]));
+}
+function price(value) {
+  return value === null || value === undefined
+    ? "-" : "¥" + Number(value).toFixed(2);
+}
+function freeText(offer) {
+  const total = offer.total === null || offer.total === undefined
+    ? "?" : offer.total;
+  return `${offer.free}/${total}`;
+}
+function render(data) {
+  const offers = data.offers || [];
+  const errors = data.errors || [];
+  const ok = data.targets_ok || 0;
+  const total = data.targets_total || 0;
+  const pills = [
+    `<span class="pill ${ok > 0 ? "ok" : "err"}">target ${ok}/${total}</span>`,
+    `<span class="pill ${errors.length ? "warn" : "ok"}">错误 ${errors.length}</span>`,
+    `<span class="pill">${data.refreshing ? "刷新中" : "空闲"}</span>`
+  ];
+  document.getElementById("summary").innerHTML = pills.join("");
+  document.getElementById("updated").textContent =
+    data.checked_at ? `检查时间 ${data.checked_at}` : "尚无成功快照";
+
+  const body = document.getElementById("offers-body");
+  if (!offers.length) {
+    body.innerHTML =
+      '<tr><td colspan="8" class="empty">没有符合条件的空闲资源</td></tr>';
+  } else {
+    body.innerHTML = offers.map(o => `
+      <tr>
+        <td>${esc(o.target)}</td>
+        <td>${esc(o.platform)}</td>
+        <td class="gpu">${esc(o.gpu_model)}</td>
+        <td>${esc(o.region || "-")}</td>
+        <td class="num">${esc(freeText(o))}</td>
+        <td class="num price">${esc(price(o.price_per_hour))}</td>
+        <td class="num">${o.gpu_memory_gb == null ? "-" : esc(o.gpu_memory_gb) + "G"}</td>
+        <td>${esc(o.machine_id || o.service_kind || "-")}</td>
+      </tr>`).join("");
+  }
+
+  const errorsBox = document.getElementById("errors");
+  errorsBox.innerHTML = errors.length
+    ? "<h2>查询错误</h2><ul>" + errors.map(e =>
+        `<li>${esc(e.target)} (${esc(e.platform)}): ${esc(e.error)}</li>`
+      ).join("") + "</ul>"
+    : "";
+  const refreshError = document.getElementById("refresh-error");
+  refreshError.innerHTML = data.last_error
+    ? `<div class="refresh-error">刷新失败: ${esc(data.last_error)}</div>`
+    : "";
+}
+async function load() {
+  try {
+    const response = await fetch("/api/snapshot", {cache: "no-store"});
+    if (!response.ok) throw new Error("HTTP " + response.status);
+    render(await response.json());
+  } catch (err) {
+    document.getElementById("refresh-error").innerHTML =
+      `<div class="refresh-error">无法读取数据: ${esc(err.message)}</div>`;
+  }
+}
+load();
+setInterval(load, 5000);
+</script>
+</body>
+</html>
