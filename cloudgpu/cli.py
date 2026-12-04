@@ -35,6 +35,21 @@ from cloudgpu.errors import (
     AuthRequiredError,
     OrderRejectedError,
     OrderUncertainError,
+    TaskRejectedError,
+    TaskUncertainError,
+)
+from cloudgpu.gongji_deploy import (
+    DeployBlockedError,
+    NoResourceError,
+    execute_deploy,
+    lazy_sweep,
+    prepare_deploy,
+    reconcile_pending,
+    sweep_ttl,
+)
+from cloudgpu.gongji_state import (
+    GongjiPendingStore,
+    GongjiTtlStore,
 )
 from cloudgpu.jobs import build_jobs
 from cloudgpu.lock import FileLock, LockError
@@ -386,6 +401,90 @@ def build_parser() -> argparse.ArgumentParser:
     gongji_regions = gongji_sub.add_parser("regions", help="地区目录")
     gongji_regions.add_argument("--json", action="store_true")
     gongji_regions.add_argument("--token-file", default=None)
+
+    gongji_tasks = gongji_sub.add_parser(
+        "tasks", help="任务列表"
+    )
+    gongji_tasks.add_argument(
+        "--status", default="Running,Pending,Paused"
+    )
+    gongji_tasks.add_argument(
+        "--reconcile", action="store_true"
+    )
+    gongji_tasks.add_argument("--json", action="store_true")
+    gongji_tasks.add_argument("--token-file", default=None)
+
+    gongji_task = gongji_sub.add_parser("task", help="任务详情")
+    gongji_task.add_argument("task_id", type=int)
+    gongji_task.add_argument("--json", action="store_true")
+    gongji_task.add_argument("--token-file", default=None)
+
+    gongji_deploy = gongji_sub.add_parser(
+        "deploy", help="准备/执行弹性部署"
+    )
+    gongji_deploy.add_argument("--gpu", required=True)
+    gongji_deploy.add_argument(
+        "--count", type=int, default=1, metavar="N"
+    )
+    gongji_deploy.add_argument("--image", required=True)
+    gongji_deploy.add_argument(
+        "--port", type=int, action="append", default=None
+    )
+    gongji_deploy.add_argument("--region", default=None)
+    gongji_deploy.add_argument(
+        "--ttl", type=int, default=None, metavar="SECONDS"
+    )
+    gongji_deploy.add_argument(
+        "--max-hourly", type=float, default=None, metavar="N"
+    )
+    gongji_deploy.add_argument(
+        "--name-prefix", default="cloudgpu"
+    )
+    gongji_deploy.add_argument(
+        "--execute", action="store_true"
+    )
+    gongji_deploy.add_argument("--json", action="store_true")
+    gongji_deploy.add_argument("--token-file", default=None)
+
+    for action in ("pause", "resume", "stop"):
+        action_parser = gongji_sub.add_parser(
+            action, help=f"{action} 任务"
+        )
+        action_parser.add_argument("task_id", type=int)
+        if action == "stop":
+            action_parser.add_argument(
+                "--force", action="store_true"
+            )
+        action_parser.add_argument(
+            "--json", action="store_true"
+        )
+        action_parser.add_argument(
+            "--token-file", default=None
+        )
+
+    gongji_ttl = gongji_sub.add_parser("ttl", help="TTL 管理")
+    gongji_ttl_sub = gongji_ttl.add_subparsers(
+        dest="gongji_ttl_command", required=True
+    )
+    gongji_ttl_list = gongji_ttl_sub.add_parser(
+        "list", help="TTL 列表"
+    )
+    gongji_ttl_list.add_argument("--json", action="store_true")
+    gongji_ttl_list.add_argument("--token-file", default=None)
+    gongji_ttl_sweep = gongji_ttl_sub.add_parser(
+        "sweep", help="扫描过期任务"
+    )
+    gongji_ttl_sweep.add_argument(
+        "--execute", action="store_true"
+    )
+    gongji_ttl_sweep.add_argument("--json", action="store_true")
+    gongji_ttl_sweep.add_argument("--token-file", default=None)
+    gongji_ttl_rm = gongji_ttl_sub.add_parser(
+        "rm", help="移除 TTL 条目"
+    )
+    gongji_ttl_rm.add_argument("task_id", type=int)
+    gongji_ttl_rm.add_argument("--json", action="store_true")
+    gongji_ttl_rm.add_argument("--token-file", default=None)
 
     matpool = subparsers.add_parser(
         "matpool", help="矩池云只读查询"
@@ -1749,6 +1848,14 @@ def _run_gongji(args, *, adapter=None, env=None) -> int:
     )
     command = args.gongji_command
 
+    if command in (
+        "tasks", "task", "deploy", "pause", "resume",
+        "stop", "ttl",
+    ):
+        return _run_gongji_instance(
+            args, active=active, env=resolved_env
+        )
+
     try:
         if hasattr(active, "require_token"):
             active.require_token()
@@ -1839,6 +1946,328 @@ def _run_gongji(args, *, adapter=None, env=None) -> int:
         print(f"错误: {exc}", file=sys.stderr)
         return 2
     return 0
+
+
+def _run_gongji_instance(args, *, active, env) -> int:
+    pending = GongjiPendingStore(
+        env.get("CLOUDGPU_GONGJI_PENDING_DB")
+    )
+    ttl = GongjiTtlStore(
+        env.get("CLOUDGPU_GONGJI_TTL_DB")
+    )
+    command = args.gongji_command
+
+    try:
+        if command != "ttl":
+            lazy_sweep(active, ttl)
+
+        if command == "tasks":
+            pending_rows = (
+                reconcile_pending(active, pending, ttl)
+                if args.reconcile
+                else None
+            )
+            tasks = active.list_tasks(status=args.status)
+            if args.json:
+                payload = {
+                    "platform": "gongji",
+                    "tasks": tasks,
+                }
+                if pending_rows is not None:
+                    payload["pending"] = pending_rows
+                print(
+                    json.dumps(
+                        payload, ensure_ascii=False
+                    )
+                )
+            else:
+                _print_gongji_tasks(tasks)
+                if pending_rows is not None:
+                    _print_gongji_pending(pending_rows)
+        elif command == "task":
+            data = active.task_detail(args.task_id)
+            if args.json:
+                print(
+                    json.dumps(
+                        {
+                            "platform": "gongji",
+                            "task": data,
+                        },
+                        ensure_ascii=False,
+                    )
+                )
+            else:
+                _print_gongji_task(data)
+        elif command == "deploy":
+            ports = tuple(args.port or [8080])
+            if args.execute and args.max_hourly is None:
+                print(
+                    "错误: --execute 必须提供 --max-hourly",
+                    file=sys.stderr,
+                )
+                return 2
+            plan = prepare_deploy(
+                active,
+                pending,
+                gpu_model=args.gpu,
+                count=args.count,
+                image=args.image,
+                ports=ports,
+                region=args.region,
+                max_hourly=args.max_hourly,
+                ttl_seconds=args.ttl,
+                name_prefix=args.name_prefix,
+            )
+            if not args.execute:
+                if args.json:
+                    print(
+                        json.dumps(
+                            {
+                                "platform": "gongji",
+                                "mode": "dry-run",
+                                "plan": _gongji_plan_dict(plan),
+                            },
+                            ensure_ascii=False,
+                        )
+                    )
+                else:
+                    _print_gongji_plan(plan)
+                return 0
+            result = execute_deploy(
+                active,
+                pending,
+                ttl,
+                plan,
+                max_hourly=args.max_hourly,
+            )
+            if args.json:
+                print(
+                    json.dumps(
+                        {
+                            "platform": "gongji",
+                            "mode": "execute",
+                            **result,
+                            "plan": _gongji_plan_dict(plan),
+                        },
+                        ensure_ascii=False,
+                    )
+                )
+            else:
+                print(
+                    f"任务 {result['task_id']} 已创建 "
+                    f"({result['task_name']})"
+                )
+                print(
+                    f"小时价 ¥{result['hourly_total']:.2f}"
+                )
+        elif command in ("pause", "resume", "stop"):
+            if command == "stop" and not args.force:
+                if args.json:
+                    print(
+                        "错误: JSON 模式 stop 必须 --force",
+                        file=sys.stderr,
+                    )
+                    return 2
+                answer = input(
+                    f"确认停止任务 {args.task_id}？"
+                    "此操作不可恢复 (y/N): "
+                )
+                if answer.strip().lower() != "y":
+                    print("已取消")
+                    return 0
+            getattr(
+                active,
+                {
+                    "pause": "pause_task",
+                    "resume": "recover_task",
+                    "stop": "stop_task",
+                }[command],
+            )(args.task_id)
+            if args.json:
+                print(
+                    json.dumps(
+                        {
+                            "platform": "gongji",
+                            "task_id": args.task_id,
+                            "action": command,
+                        },
+                        ensure_ascii=False,
+                    )
+                )
+            else:
+                print(f"{command} 任务 {args.task_id} 成功")
+        elif command == "ttl":
+            sub = args.gongji_ttl_command
+            if sub == "list":
+                rows = ttl.list_expiring()
+                if args.json:
+                    print(
+                        json.dumps(
+                            {
+                                "platform": "gongji",
+                                "items": rows,
+                            },
+                            ensure_ascii=False,
+                        )
+                    )
+                else:
+                    _print_gongji_ttl(rows)
+            elif sub == "sweep":
+                result = sweep_ttl(
+                    active, ttl, execute=args.execute
+                )
+                if args.json:
+                    print(
+                        json.dumps(
+                            {
+                                "platform": "gongji",
+                                "mode": (
+                                    "execute"
+                                    if args.execute
+                                    else "dry-run"
+                                ),
+                                **result,
+                            },
+                            ensure_ascii=False,
+                        )
+                    )
+                else:
+                    _print_gongji_ttl(result["items"])
+                    print(
+                        f"过期 {result['expired']}，停止 "
+                        f"{result['stopped']}，已结束 "
+                        f"{result['ended']}，失败 "
+                        f"{result['failed']}"
+                    )
+            elif sub == "rm":
+                ttl.unregister(args.task_id)
+                if args.json:
+                    print(
+                        json.dumps(
+                            {
+                                "platform": "gongji",
+                                "removed": args.task_id,
+                            },
+                            ensure_ascii=False,
+                        )
+                    )
+                else:
+                    print(f"已移除 TTL {args.task_id}")
+            else:
+                return 2
+        else:
+            return 2
+    except AuthRequiredError as exc:
+        print(f"错误: {exc}", file=sys.stderr)
+        return 2
+    except AuthFailedError as exc:
+        print(f"错误: {exc}", file=sys.stderr)
+        return 3
+    except (DeployBlockedError, ValueError) as exc:
+        print(f"错误: {exc}", file=sys.stderr)
+        return 2
+    except NoResourceError as exc:
+        print(f"错误: {exc}", file=sys.stderr)
+        return 3
+    except TaskRejectedError as exc:
+        print(f"错误: {exc}", file=sys.stderr)
+        return 3
+    except TaskUncertainError as exc:
+        print(f"错误: {exc}", file=sys.stderr)
+        print(
+            "提醒: 任务结果未知，已写入 pending；请运行 "
+            "gongji tasks --reconcile",
+            file=sys.stderr,
+        )
+        return 4
+    except AdapterError as exc:
+        print(f"错误: {exc}", file=sys.stderr)
+        return 3
+    return 0
+
+
+def _gongji_plan_dict(plan) -> dict:
+    return {
+        "task_name": plan.task_name,
+        "gpu_model": plan.gpu_model,
+        "count": plan.count,
+        "image": plan.image,
+        "ports": list(plan.ports),
+        "region": plan.offer.region,
+        "mark": plan.mark,
+        "hourly_total": plan.hourly_total,
+        "ttl_seconds": plan.ttl_seconds,
+    }
+
+
+def _print_gongji_plan(plan) -> None:
+    print("dry-run: 未提交任务")
+    print(f"任务名  {plan.task_name}")
+    print(f"GPU     {plan.gpu_model} × {plan.count}")
+    print(f"地区    {plan.offer.region or '-'}")
+    print(f"镜像    {plan.image}")
+    print(f"端口    {', '.join(str(p) for p in plan.ports)}")
+    print(f"小时价  ¥{plan.hourly_total:.2f}")
+    if plan.ttl_seconds:
+        print(f"TTL     {plan.ttl_seconds}s")
+    print("增加 --execute --max-hourly N 才会真实创建")
+
+
+def _print_gongji_tasks(rows) -> None:
+    print(
+        f"{'ID':>6} {'NAME':<28} {'STATUS':<10} "
+        f"{'GPU':<12} {'POINTS':>6} URL"
+    )
+    print(
+        f"{'-' * 6} {'-' * 28} {'-' * 10} {'-' * 12} "
+        f"{'-' * 6} {'-' * 20}"
+    )
+    for row in rows:
+        print(
+            f"{row.get('task_id', '-'):>6} "
+            f"{row.get('task_name', ''):<28} "
+            f"{row.get('status', ''):<10} "
+            f"{row.get('gpu_name', ''):<12} "
+            f"{row.get('points', ''):>6} "
+            f"{row.get('url', '')}"
+        )
+
+
+def _print_gongji_task(data) -> None:
+    print(f"ID      {data.get('task_id')}")
+    print(f"名称    {data.get('task_name')}")
+    print(f"状态    {data.get('status')}")
+    print(
+        f"节点    {data.get('runing_points', 0)} / "
+        f"{data.get('points', 0)}"
+    )
+
+
+def _print_gongji_pending(rows) -> None:
+    print(
+        f"{'NAME':<28} {'STATUS':<12} {'TASK_ID':>8} ERROR"
+    )
+    for row in rows:
+        print(
+            f"{row.get('name', ''):<28} "
+            f"{row.get('status', ''):<12} "
+            f"{row.get('task_id') or '-':>8} "
+            f"{row.get('error') or ''}"
+        )
+
+
+def _print_gongji_ttl(rows) -> None:
+    print(
+        f"{'TASK_ID':>8} {'NAME':<28} "
+        f"{'EXPIRES_IN':>12} EXPIRED"
+    )
+    for row in rows:
+        print(
+            f"{row['task_id']:>8} "
+            f"{row.get('name', ''):<28} "
+            f"{row.get('expires_in', 0):>12} "
+            f"{row.get('expired', False)}"
+        )
 
 
 def _print_gongji_resources(offers) -> None:
