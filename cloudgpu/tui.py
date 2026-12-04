@@ -29,6 +29,8 @@ class TuiView:
 def cell_width(char: str) -> int:
     if unicodedata.combining(char):
         return 0
+    if unicodedata.category(char) in ("Mn", "Me", "Cf"):
+        return 0
     if unicodedata.east_asian_width(char) in ("W", "F"):
         return 2
     return 1
@@ -147,7 +149,7 @@ def table_height(height: int, state) -> int:
     errors = len(snapshot.errors) if snapshot else 0
     reserved = 4 + 2 + 1
     if errors:
-        reserved += 1 + min(3, errors)
+        reserved += 2 + min(3, errors)
     if state.last_error:
         reserved += 2
     return max(1, height - reserved)
@@ -340,7 +342,9 @@ def _loop(stdscr, service, label, view) -> None:
         stdscr.erase()
         for index, line in enumerate(lines[:height]):
             try:
-                stdscr.addstr(index, 0, line)
+                stdscr.addstr(
+                    index, 0, line[: max(0, width - 1)]
+                )
             except curses.error:
                 pass
         stdscr.refresh()
@@ -348,11 +352,13 @@ def _loop(stdscr, service, label, view) -> None:
             key = stdscr.getch()
         except curses.error:
             key = -1
-        if key in (ord("q"), ord("Q")):
-            break
-        if view.help:
+        if should_dismiss_help(
+            view.help, key, curses.KEY_RESIZE
+        ):
             view.help = False
             continue
+        if key in (ord("q"), ord("Q")):
+            break
         if key in (ord("r"), ord("R")):
             threading.Thread(
                 target=service.refresh, daemon=True
@@ -362,7 +368,10 @@ def _loop(stdscr, service, label, view) -> None:
                 not service.state().paused
             )
         elif key in (ord("s"), ord("S")):
-            index = SORTS.index(view.sort)
+            index = (
+                SORTS.index(view.sort)
+                if view.sort in SORTS else 0
+            )
             view.sort = SORTS[(index + 1) % len(SORTS)]
             view.scroll = 0
         elif key in (ord("c"), ord("C")):
@@ -381,10 +390,12 @@ def _loop(stdscr, service, label, view) -> None:
                 view, "target", _targets(service)
             )
         elif key in (ord("/"),):
-            view.search = _prompt(
+            result = _prompt(
                 stdscr, "搜索: ", view.search
             )
-            view.scroll = 0
+            if result is not None:
+                view.search = result
+                view.scroll = 0
         elif key in (ord("?"),):
             view.help = True
         elif key in (
@@ -396,6 +407,16 @@ def _loop(stdscr, service, label, view) -> None:
             curses.KEY_END,
         ):
             _scroll(service, view, key, height)
+
+
+def should_dismiss_help(
+    help_open, key, resize_key
+) -> bool:
+    return (
+        help_open
+        and key != -1
+        and key != resize_key
+    )
 
 
 def _platforms(service) -> list:
@@ -481,8 +502,8 @@ def _prompt(stdscr, label, initial="") -> str:
             if key in ("\n", "\r"):
                 return "".join(text)
             if key == "\x1b":
-                return initial
-            if key in ("\b", "\x7f"):
+                return None
+            if key in ("\b", "\x7f", curses.KEY_BACKSPACE):
                 if text:
                     text.pop()
             elif isinstance(key, str) and key.isprintable():

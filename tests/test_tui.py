@@ -18,6 +18,7 @@ from cloudgpu.tui import (
     pad_cells,
     render_tui,
     run_tui,
+    should_dismiss_help,
     truncate_cells,
 )
 
@@ -262,6 +263,47 @@ class ViewTests(unittest.TestCase):
             [r["price_per_hour"] for r in desc],
             [3.0, 1.0, None],
         )
+        free = sort_rows(rows(), "free-desc")
+        self.assertEqual([r["free"] for r in free], [5, 2, 1])
+        target = sort_rows(rows(), "target")
+        self.assertEqual(
+            [r["target"] for r in target], ["a", "b", "c"]
+        )
+
+    def test_target_filter(self):
+        from cloudgpu.tui import filter_rows
+
+        result = filter_rows(rows(), TuiView(target="b"))
+        self.assertEqual([r["target"] for r in result], ["b"])
+
+    def test_help_dismiss_only_on_key(self):
+        self.assertFalse(should_dismiss_help(True, -1, 999))
+        self.assertTrue(should_dismiss_help(True, ord("x"), 999))
+        self.assertFalse(should_dismiss_help(False, ord("x"), 999))
+
+    def test_all_errors_visible(self):
+        from cloudgpu.snapshot import SnapshotError
+
+        snap = Snapshot(
+            (),
+            tuple(
+                SnapshotError(f"t{i}", "autodl", f"e{i}")
+                for i in range(3)
+            ),
+            "t",
+            0,
+            3,
+        )
+        lines = render_tui(
+            DashboardState(snap, None, "a", "b", False),
+            width=120,
+            height=24,
+            config_path="x",
+        )
+        text = "\n".join(lines)
+        for index in range(3):
+            self.assertIn(f"e{index}", text)
+        self.assertNotIn("还有", text)
 
     def test_visible_rows_clamps(self):
         from cloudgpu.tui import visible_rows
@@ -305,8 +347,38 @@ class ViewTests(unittest.TestCase):
 
 class TuiArgsTests(unittest.TestCase):
     def test_bad_sort_exits(self):
-        with self.assertRaises(SystemExit):
+        with self.assertRaises(SystemExit) as ctx:
             main(["tui", "--sort", "bad"])
+        self.assertEqual(ctx.exception.code, 2)
+
+    def test_negative_args_exit_two(self):
+        import tempfile, json
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "config.json"
+            path.write_text(
+                json.dumps(
+                    {
+                        "targets": [
+                            {"name": "m", "platform": "mornai"}
+                        ]
+                    }
+                ),
+                encoding="utf-8",
+            )
+            for flag, value in (
+                ("--min-free", "-1"),
+                ("--max-price", "-1"),
+            ):
+                with self.subTest(flag=flag):
+                    code = main(
+                        [
+                            "tui", "--config", str(path),
+                            flag, value,
+                        ]
+                    )
+                    self.assertEqual(code, 2)
 
     def test_initial_view(self):
         import tempfile, json
