@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from cloudgpu.adapters.autodl import AutoDLAdapter
 from cloudgpu.adapters.gongji import GongjiAdapter
+from cloudgpu.adapters.gpugeek import GPUGeekAdapter
 from cloudgpu.adapters.gpushare import GpuShareAdapter
 from cloudgpu.adapters.matpool import MatpoolAdapter
 from cloudgpu.adapters.mornai import MornAIAdapter
@@ -36,6 +37,8 @@ def build_jobs(
                 )
             elif platform == "matpool":
                 adapters[platform] = MatpoolAdapter()
+            elif platform == "gpugeek":
+                adapters[platform] = GPUGeekAdapter()
             else:
                 adapters[platform] = GongjiAdapter(
                     token_file=token_file, env=env
@@ -87,6 +90,8 @@ def build_jobs(
             )
         elif target.platform == "matpool":
             job = _matpool_job(target, adapter, notifier)
+        elif target.platform == "gpugeek":
+            job = _gpugeek_job(target, adapter, notifier)
         else:
             job = _gpushare_job(
                 target, adapter, notifier, token_file
@@ -347,6 +352,77 @@ def _matpool_prefixes(adapter, gpu, region) -> tuple:
 
     return tuple(
         f"matpool|machine|{region_name}|{model}|"
+        for region_name in region_names
+        for model in model_names
+    )
+
+
+def _gpugeek_job(target, adapter, notifier) -> WatchJob:
+    options = target.options
+    gpu = options.get("gpu")
+    region = options.get("region")
+    min_free = options["min_free"]
+    reset_prefixes = _gpugeek_prefixes(adapter, gpu, region)
+
+    return WatchJob(
+        name=target.name,
+        platform="gpugeek",
+        kinds=("cloud",),
+        gpu_patterns=(gpu,) if gpu else (),
+        min_free=min_free,
+        fetch_offers=lambda kind: adapter.list_offers(
+            gpu_model=gpu,
+            region=region,
+            min_free=min_free,
+            max_price=options.get("max_price"),
+            min_vram_gb=options.get("min_vram"),
+            min_ram_gb=options.get("min_ram"),
+        ),
+        reset_prefixes=reset_prefixes,
+        notifier=notifier,
+    )
+
+
+def _gpugeek_prefixes(adapter, gpu, region) -> tuple:
+    if not gpu and not region:
+        return ("gpugeek|cloud|",)
+
+    region_names = None
+    if region:
+        regions = adapter.list_regions()
+        region_names = [
+            item["name"]
+            for item in regions
+            if region.casefold() in item["name"].casefold()
+        ]
+        if not region_names:
+            raise ValueError(f"GPUGeek 地区不存在: {region}")
+
+    model_names = None
+    if gpu:
+        models = adapter.list_models()
+        model_names = [
+            item["name"]
+            for item in models
+            if gpu.casefold() in item["name"].casefold()
+        ]
+        if not model_names:
+            raise ValueError(f"GPUGeek 型号不存在: {gpu}")
+
+    if region_names is not None and model_names is None:
+        return tuple(
+            f"gpugeek|cloud|{name}|"
+            for name in region_names
+        )
+
+    if region_names is None:
+        regions = adapter.list_regions()
+        region_names = [item["name"] for item in regions]
+        if not region_names:
+            raise ValueError("GPUGeek 没有可用地区")
+
+    return tuple(
+        f"gpugeek|cloud|{region_name}|{model}|"
         for region_name in region_names
         for model in model_names
     )

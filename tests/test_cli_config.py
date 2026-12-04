@@ -124,6 +124,69 @@ class FakeMatpool:
         ]
 
 
+class FakeGPUGeek:
+    platform = "gpugeek"
+
+    def __init__(self):
+        self.calls = []
+
+    def list_models(self):
+        return [
+            {"name": "A100-SXM4-80G", "count": 1, "min_price": 6.01}
+        ]
+
+    def list_regions(self):
+        return [{"name": "西北一区", "count": 1}]
+
+    def list_offers(self, **kwargs):
+        self.calls.append(kwargs)
+        return [
+            GpuOffer(
+                platform="gpugeek",
+                service_kind="cloud",
+                gpu_model="A100-SXM4-80G",
+                display_name="A100-SXM4-80G",
+                description="AMD EPYC 7763",
+                gpu_memory_gb=80,
+                free=1,
+                total=8,
+                region="西北一区",
+                machine_id="qingyang-a|A100-SXM4-80G|AMD EPYC 7763|31c|127g|80g",
+                price_per_hour=6.01,
+                charge_type="payg",
+                url="https://gpugeek.com/computing-power-list",
+                checked_at="2026-12-04T12:00:00Z",
+                extra={"cpu_name": "AMD EPYC 7763"},
+            )
+        ]
+
+
+def write_gpugeek_config(directory, state_file):
+    path = Path(directory) / "gpugeek-config.json"
+    path.write_text(
+        json.dumps(
+            {
+                "interval": 30,
+                "jitter": 5,
+                "state_file": str(state_file),
+                "notify": ["terminal"],
+                "targets": [
+                    {
+                        "name": "gpugeek-a100",
+                        "platform": "gpugeek",
+                        "gpu": "A100",
+                        "region": "西北",
+                        "min_free": 1,
+                    }
+                ],
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    return path
+
+
 def write_matpool_config(directory, state_file):
     path = Path(directory) / "matpool-config.json"
     path.write_text(
@@ -451,3 +514,26 @@ class ConfigWatchCliTests(unittest.TestCase):
                 {"mornai": FakeMornAI()},
             )
             self.assertEqual(code, 0)
+
+    def test_gpugeek_config_once_json(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            config = write_gpugeek_config(
+                tmp, Path(tmp) / "state.json"
+            )
+            fake = FakeGPUGeek()
+            code, out, _ = run_cli(
+                [
+                    "watch", "--config", str(config),
+                    "--once", "--json", "--quiet",
+                ],
+                {"gpugeek": fake},
+            )
+            self.assertEqual(code, 0)
+            payload = json.loads(out)
+            self.assertEqual(
+                payload["jobs"][0]["name"], "gpugeek-a100"
+            )
+            self.assertEqual(len(payload["jobs"][0]["events"]), 1)
+            self.assertEqual(fake.calls[0]["gpu_model"], "A100")
+            self.assertEqual(fake.calls[0]["region"], "西北")
+            self.assertEqual(fake.calls[0]["min_free"], 1)
