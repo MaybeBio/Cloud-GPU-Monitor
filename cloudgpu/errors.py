@@ -8,3 +8,16 @@ class AuthRequiredError(AdapterError):
 
 class AuthFailedError(AdapterError):
     """平台返回鉴权失败。"""
+
+
+class OrderRejectedError(AdapterError):
+    """平台明确拒绝下单，或库存已变化。"""
+
+    def __init__(self, message, kind="rejected", code=None):
+        super().__init__(message)
+        self.kind = kind
+        self.code = code
+
+
+class OrderUncertainError(AdapterError):
+    """下单请求可能已到达平台，但无法确认结果。"""

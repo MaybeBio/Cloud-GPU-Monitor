@@ -652,3 +652,320 @@ class MachineTests(unittest.TestCase):
         )
         with self.assertRaises(AdapterError):
             adapter.list_machines(region="西北B区", gpu_model="RTX 4090")
+
+
+def routed_adapter(routes, token="tok", clock=None):
+    calls = []
+
+    def fetch(method, url, headers, payload, timeout):
+        calls.append((method, url, headers, payload, timeout))
+        path = url.split("https://www.autodl.com/api/v1", 1)[1]
+        if path not in routes:
+            raise AssertionError(f"unexpected path: {path}")
+        response = routes[path]
+        if isinstance(response, Exception):
+            raise response
+        return response
+
+    adapter = AutoDLAdapter(
+        token=token,
+        fetch=fetch,
+        clock=clock,
+        env={},
+    )
+    return adapter, calls
+
+
+def image_tree():
+    return {
+        "code": "Success",
+        "data": [
+            {
+                "label_name": "PyTorch",
+                "children": [
+                    {
+                        "label_name": {
+                            "uuid": "img-base",
+                            "cpu_arch": "x86",
+                            "chip_corp": "nvidia",
+                            "v": "12.4",
+                        }
+                    }
+                ],
+            }
+        ],
+    }
+
+
+def models_response():
+    return {
+        "code": "Success",
+        "data": [
+            {
+                "gpu_name": "RTX 4090",
+                "gpu_memory": 25769803776,
+                "gpu_series_type": "NVIDIA-Ada",
+                "chip_corp": "nvidia",
+                "cpu_arch": "x86",
+            },
+            {
+                "gpu_name": "RTX 4090D",
+                "gpu_memory": 25769803776,
+                "gpu_series_type": "NVIDIA-Ada",
+                "chip_corp": "nvidia",
+                "cpu_arch": "x86",
+            },
+        ],
+    }
+
+
+class OrderPrepTests(unittest.TestCase):
+    def test_list_images_flattens_and_filters(self):
+        adapter, calls = routed_adapter(
+            {
+                "/machine/gpu_type": models_response(),
+                "/image/all": image_tree(),
+                "/image/private/get": {
+                    "code": "Success",
+                    "data": [
+                        {
+                            "image_uuid": "img-private",
+                            "name": "my env",
+                            "cuda_v": "12.1",
+                            "cpu_arch": "x86",
+                            "chip_corp": "nvidia",
+                        },
+                        {
+                            "image_uuid": "img-bad",
+                            "name": "other arch",
+                            "cuda_v": "12.1",
+                            "cpu_arch": "arm",
+                            "chip_corp": "nvidia",
+                        },
+                    ],
+                },
+            }
+        )
+        images = adapter.list_images(gpu_model="RTX 4090")
+        self.assertEqual(
+            [image.id for image in images],
+            ["base:img-base", "private:img-private"],
+        )
+        self.assertEqual(images[0].label, "PyTorch / 12.4")
+        self.assertEqual(images[1].label, "我的镜像 / my env")
+        self.assertEqual(images[1].kind, "private")
+        self.assertTrue(
+            any(
+                call[3] == {"cpu_arch": ["x86"], "chip_corp": ["nvidia"]}
+                for call in calls
+                if call[1].endswith("/image/all")
+            )
+        )
+
+    def test_list_images_requires_arch_and_chip(self):
+        adapter, _ = routed_adapter(
+            {
+                "/machine/gpu_type": {
+                    "code": "Success",
+                    "data": [{"gpu_name": "X"}],
+                }
+            }
+        )
+        with self.assertRaises(AdapterError):
+            adapter.list_images(gpu_model="X")
+
+    def test_search_candidates_cross_region(self):
+        adapter, calls = routed_adapter(
+            {
+                "/machine/gpu_type": models_response(),
+                "/user/machine/list": {
+                    "code": "Success",
+                    "data": {
+                        "result_total": 2,
+                        "list": [
+                            {
+                                "machine_id": "m-2",
+                                "gpu_name": "RTX 4090",
+                                "gpu_idle_num": 2,
+                                "gpu_number": 8,
+                                "on_line": 1,
+                                "payg_price": 3000,
+                                "region_name": "西北B区",
+                                "region_sign": "west-B",
+                            },
+                            {
+                                "machine_id": "m-1",
+                                "gpu_name": "RTX 4090",
+                                "gpu_idle_num": 4,
+                                "gpu_number": 8,
+                                "on_line": 1,
+                                "payg_price": 2500,
+                                "region_name": "西北B区",
+                                "region_sign": "west-B",
+                            },
+                        ],
+                    },
+                },
+            }
+        )
+        offers = adapter.search_candidates(
+            gpu_model="RTX 4090", count=2
+        )
+        self.assertEqual(
+            [offer.machine_id for offer in offers], ["m-1", "m-2"]
+        )
+        self.assertEqual(offers[0].free, 4)
+        self.assertAlmostEqual(offers[0].price_per_hour, 2.5)
+        payload = [
+            call[3]
+            for call in calls
+            if call[1].endswith("/user/machine/list")
+        ][0]
+        self.assertEqual(payload["region_sign_list"], [])
+        self.assertEqual(payload["gpu_idle_num"], 2)
+
+    def test_search_candidates_region_filter(self):
+        adapter, calls = routed_adapter(
+            {
+                "/machine/gpu_type": models_response(),
+                "/region/list": {
+                    "code": "Success",
+                    "data": [
+                        {
+                            "region_sign": "west-B",
+                            "region_name": "西北B区",
+                            "data_center": "westDC3",
+                            "visible": "all",
+                            "used_for": "all",
+                        }
+                    ],
+                },
+                "/user/machine/list": {
+                    "code": "Success",
+                    "data": {"result_total": 0, "list": []},
+                },
+            }
+        )
+        self.assertEqual(
+            adapter.search_candidates(
+                gpu_model="RTX 4090", count=1, region="西北B区"
+            ),
+            [],
+        )
+        payload = [
+            call[3]
+            for call in calls
+            if call[1].endswith("/user/machine/list")
+        ][0]
+        self.assertEqual(payload["region_sign_list"], ["west-B"])
+
+    def test_preview_order_validates_price(self):
+        adapter, calls = routed_adapter(
+            {
+                "/order/price/preview": {
+                    "code": "Success",
+                    "data": {"origin_price": 4200, "expand_data_disk": 0},
+                }
+            }
+        )
+        quote = adapter.preview_order(machine_id="m-1", count=2)
+        self.assertAlmostEqual(quote.hourly_total, 4.2)
+        self.assertEqual(quote.price_info["origin_price"], 4200)
+        payload = [
+            call[3]
+            for call in calls
+            if call[1].endswith("/order/price/preview")
+        ][0]
+        self.assertEqual(payload["num"], 2)
+        self.assertEqual(payload["machine_id"], "m-1")
+
+    def test_preview_order_rejects_bad_price(self):
+        for value in (None, 0, -1, "NaN", "bad"):
+            with self.subTest(value=value):
+                adapter, _ = routed_adapter(
+                    {
+                        "/order/price/preview": {
+                            "code": "Success",
+                            "data": {"origin_price": value},
+                        }
+                    }
+                )
+                with self.assertRaises(AdapterError):
+                    adapter.preview_order(machine_id="m-1", count=1)
+
+    def test_list_instances_paginates(self):
+        responses = [
+            {
+                "code": "Success",
+                "data": {
+                    "result_total": 2,
+                    "list": [
+                        {
+                            "uuid": "u-1",
+                            "name": "cloudgpu-1",
+                            "status": "running",
+                            "gpu_name": "RTX 4090",
+                            "req_gpu_amount": 1,
+                            "region_name": "西北B区",
+                            "machine_id": "m-1",
+                        }
+                    ],
+                },
+            },
+            {
+                "code": "Success",
+                "data": {
+                    "result_total": 2,
+                    "list": [
+                        {
+                            "uuid": "u-2",
+                            "name": "cloudgpu-2",
+                            "status": "shutdown",
+                            "gpu_name": "RTX 4090",
+                            "req_gpu_amount": 2,
+                            "region_name": "西北B区",
+                            "machine_id": "m-2",
+                        }
+                    ],
+                },
+            },
+        ]
+
+        def fetch(method, url, headers, payload, timeout):
+            self.assertTrue(url.endswith("/instance"))
+            return responses.pop(0)
+
+        adapter = AutoDLAdapter(token="tok", fetch=fetch, env={})
+        rows = adapter.list_instances(page_size=1)
+        self.assertEqual([row.uuid for row in rows], ["u-1", "u-2"])
+        self.assertEqual(rows[1].gpu_count, 2)
+        self.assertEqual(rows[1].region, "西北B区")
+
+    def test_list_instances_duplicate_uuid_raises(self):
+        responses = [
+            {
+                "code": "Success",
+                "data": {
+                    "result_total": 2,
+                    "list": [
+                        {"uuid": "u-1", "name": "a", "status": "running"}
+                    ],
+                },
+            },
+            {
+                "code": "Success",
+                "data": {
+                    "result_total": 2,
+                    "list": [
+                        {"uuid": "u-1", "name": "a", "status": "running"}
+                    ],
+                },
+            },
+        ]
+
+        def fetch(method, url, headers, payload, timeout):
+            return responses.pop(0)
+
+        adapter = AutoDLAdapter(token="tok", fetch=fetch, env={})
+        with self.assertRaises(AdapterError):
+            adapter.list_instances(page_size=1)

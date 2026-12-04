@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import base64
 import json
+import math
 import os
 import urllib.error
 import urllib.request
@@ -43,6 +44,36 @@ class AutoDLRegionGroup:
     data_center: str
     region_name: str
     region_signs: tuple
+
+
+@dataclass(frozen=True)
+class AutoDLImage:
+    id: str
+    label: str
+    kind: str
+    uuid: str
+    cuda: Optional[str]
+    cpu_arch: Optional[str]
+    chip_corp: Optional[str]
+    raw: dict
+
+
+@dataclass(frozen=True)
+class AutoDLQuote:
+    price_info: dict
+    hourly_total: float
+
+
+@dataclass(frozen=True)
+class AutoDLInstance:
+    uuid: str
+    name: str
+    status: str
+    gpu_name: Optional[str]
+    gpu_count: Optional[int]
+    region: Optional[str]
+    machine_id: Optional[str]
+    raw: dict
 
 
 class AutoDLAdapter:
@@ -612,6 +643,425 @@ class AutoDLAdapter:
                 "raw": dict(item),
             },
         )
+
+    def list_images(self, *, gpu_model: str) -> list:
+        if not isinstance(gpu_model, str) or not gpu_model:
+            raise ValueError("gpu_model 不能为空")
+        models = {item.name: item for item in self.list_models()}
+        model = models.get(gpu_model)
+        if model is None:
+            raise ValueError(f"未知 AutoDL 型号: {gpu_model}")
+        if not model.cpu_arch or not model.chip_corp:
+            raise AdapterError(
+                f"AutoDL 型号缺少架构信息: {gpu_model}"
+            )
+
+        filters = {
+            "cpu_arch": [model.cpu_arch],
+            "chip_corp": [model.chip_corp],
+        }
+        base = self._call("GET", "/image/all", filters)
+        private = self._call(
+            "GET", "/image/private/get", filters
+        )
+        if not isinstance(base, list):
+            raise AdapterError(
+                "AutoDL 响应格式异常: image/all 不是列表"
+            )
+        if not isinstance(private, list):
+            raise AdapterError(
+                "AutoDL 响应格式异常: image/private/get 不是列表"
+            )
+
+        images = []
+        for image in _flatten_base_images(base):
+            if (
+                image.cpu_arch != model.cpu_arch
+                or image.chip_corp != model.chip_corp
+            ):
+                continue
+            if not _image_cuda_ok(image, model.series):
+                continue
+            images.append(image)
+
+        for index, item in enumerate(private):
+            if not isinstance(item, dict):
+                raise AdapterError(
+                    f"AutoDL 响应格式异常: 私有镜像[{index}] 不是对象"
+                )
+            uuid = item.get("image_uuid")
+            name = item.get("name")
+            if not isinstance(uuid, str) or not uuid:
+                raise AdapterError(
+                    f"AutoDL 响应格式异常: 私有镜像[{index}].image_uuid 非法"
+                )
+            if not isinstance(name, str):
+                name = ""
+            image = AutoDLImage(
+                id="private:" + uuid,
+                label="我的镜像 / " + name,
+                kind="private",
+                uuid=uuid,
+                cuda=_optional_str(
+                    item.get("cuda_v"), str(uuid), "cuda_v"
+                ),
+                cpu_arch=_optional_str(
+                    item.get("cpu_arch"), str(uuid), "cpu_arch"
+                ),
+                chip_corp=_optional_str(
+                    item.get("chip_corp"), str(uuid), "chip_corp"
+                ),
+                raw=dict(item),
+            )
+            if (
+                image.cpu_arch != model.cpu_arch
+                or image.chip_corp != model.chip_corp
+            ):
+                continue
+            if not _image_cuda_ok(image, model.series):
+                continue
+            images.append(image)
+
+        images.sort(
+            key=lambda image: (image.kind, image.label, image.id)
+        )
+        return images
+
+    def search_candidates(
+        self,
+        *,
+        gpu_model: str,
+        count: int,
+        region=None,
+        page_size: int = 90,
+        max_pages: int = 20,
+    ) -> list:
+        if not isinstance(gpu_model, str) or not gpu_model:
+            raise ValueError("gpu_model 不能为空")
+        if (
+            isinstance(count, bool)
+            or not isinstance(count, int)
+            or count < 1
+        ):
+            raise ValueError("count 必须是 >=1 的整数")
+        if page_size < 1:
+            raise ValueError("page_size 必须大于 0")
+        if max_pages < 1:
+            raise ValueError("max_pages 必须大于 0")
+
+        signs = ()
+        if region:
+            matches = [
+                item
+                for item in self.list_regions()
+                if region
+                in (
+                    item.region_name,
+                    item.data_center,
+                    item.region_sign,
+                )
+            ]
+            if not matches:
+                raise ValueError(f"未知 AutoDL 地区: {region}")
+            signs = tuple(
+                dict.fromkeys(
+                    item.region_sign for item in matches
+                )
+            )
+
+        catalog = {
+            item.name: item for item in self.list_models()
+        }
+        meta = catalog.get(gpu_model)
+        checked_at = _format_time(self._clock())
+        offers = []
+        page = 1
+
+        while True:
+            data = self._call(
+                "POST",
+                "/user/machine/list",
+                {
+                    "charge_type": "payg",
+                    "region_sign": "",
+                    "region_sign_list": list(signs),
+                    "gpu_type_name": [gpu_model],
+                    "machine_tag_name": [],
+                    "gpu_idle_num": count,
+                    "mount_net_disk": False,
+                    "cpu_arch": [],
+                    "chip_corp": [],
+                    "default_order": True,
+                    "page_index": page,
+                    "page_size": page_size,
+                },
+            )
+            if not isinstance(data, dict):
+                raise AdapterError(
+                    "AutoDL 响应格式异常: machine/list 不是对象"
+                )
+            items = data.get("list")
+            if not isinstance(items, list):
+                raise AdapterError(
+                    "AutoDL 响应格式异常: machine/list.list 不是列表"
+                )
+            result_total = data.get("result_total")
+            if not _is_non_negative_int(result_total):
+                raise AdapterError(
+                    "AutoDL 响应格式异常: machine/list.result_total 非法"
+                )
+
+            for index, item in enumerate(items):
+                offer = self._machine_offer(
+                    item,
+                    index,
+                    "",
+                    meta,
+                    checked_at,
+                    count,
+                )
+                if offer is not None:
+                    offers.append(offer)
+
+            if not items or page * page_size >= result_total:
+                break
+            if page >= max_pages:
+                raise AdapterError(
+                    "AutoDL 机器列表分页不完整，已超过 max_pages"
+                )
+            page += 1
+
+        offers.sort(
+            key=lambda offer: (
+                offer.price_per_hour is None,
+                offer.price_per_hour or 0,
+                offer.machine_id or "",
+            )
+        )
+        return offers
+
+    def preview_order(
+        self, *, machine_id: str, count: int
+    ) -> AutoDLQuote:
+        if not isinstance(machine_id, str) or not machine_id:
+            raise ValueError("machine_id 不能为空")
+        if (
+            isinstance(count, bool)
+            or not isinstance(count, int)
+            or count < 1
+        ):
+            raise ValueError("count 必须是 >=1 的整数")
+
+        data = self._call(
+            "POST",
+            "/order/price/preview",
+            {
+                "machine_id": machine_id,
+                "charge_type": "payg",
+                "duration": 1,
+                "num": count,
+                "coupon_id_list": [],
+                "expand_data_disk": 0,
+            },
+        )
+        if not isinstance(data, dict):
+            raise AdapterError(
+                "AutoDL 响应格式异常: 报价不是对象"
+            )
+        raw = data.get("origin_price")
+        if isinstance(raw, bool):
+            raise AdapterError(
+                "AutoDL 响应格式异常: origin_price 非法"
+            )
+        try:
+            value = float(raw)
+        except (TypeError, ValueError):
+            raise AdapterError(
+                "AutoDL 响应格式异常: origin_price 非法"
+            ) from None
+        if not math.isfinite(value) or value <= 0:
+            raise AdapterError(
+                "AutoDL 响应格式异常: origin_price 非法"
+            )
+        return AutoDLQuote(
+            price_info=dict(data),
+            hourly_total=value / 1000,
+        )
+
+    def list_instances(
+        self,
+        *,
+        name: str = "",
+        page_size: int = 50,
+        max_pages: int = 20,
+    ) -> list:
+        if not isinstance(name, str):
+            raise ValueError("name 必须是字符串")
+        if page_size < 1:
+            raise ValueError("page_size 必须大于 0")
+        if max_pages < 1:
+            raise ValueError("max_pages 必须大于 0")
+
+        page = 1
+        rows = []
+        seen = set()
+        while True:
+            data = self._call(
+                "POST",
+                "/instance",
+                {
+                    "page_index": page,
+                    "page_size": page_size,
+                    "name": name,
+                    "status": [],
+                    "charge_type": [],
+                },
+            )
+            if not isinstance(data, dict):
+                raise AdapterError(
+                    "AutoDL 响应格式异常: instance 不是对象"
+                )
+            items = data.get("list")
+            if not isinstance(items, list):
+                raise AdapterError(
+                    "AutoDL 响应格式异常: instance.list 不是列表"
+                )
+            total = data.get("result_total")
+            if not _is_non_negative_int(total):
+                raise AdapterError(
+                    "AutoDL 响应格式异常: instance.result_total 非法"
+                )
+
+            for index, item in enumerate(items):
+                row = _instance(item, index)
+                if row.uuid in seen:
+                    raise AdapterError(
+                        f"AutoDL 实例分页出现重复 uuid {row.uuid}"
+                    )
+                seen.add(row.uuid)
+                rows.append(row)
+
+            if not items or page * page_size >= total:
+                break
+            if page >= max_pages:
+                raise AdapterError(
+                    "AutoDL 实例列表分页不完整，已超过 max_pages"
+                )
+            page += 1
+
+        if len(rows) != total:
+            raise AdapterError(
+                f"AutoDL 实例列表不完整：预期 {total} 条，"
+                f"实得 {len(rows)} 条"
+            )
+        return rows
+
+
+def _flatten_base_images(nodes, path=()):
+    if not isinstance(nodes, list):
+        raise AdapterError(
+            "AutoDL 响应格式异常: 镜像树不是列表"
+        )
+    for node in nodes:
+        if not isinstance(node, dict):
+            raise AdapterError(
+                "AutoDL 响应格式异常: 镜像节点不是对象"
+            )
+        label = node.get("label_name")
+        if isinstance(label, str):
+            yield from _flatten_base_images(
+                node.get("children", []), (*path, label)
+            )
+        elif isinstance(label, dict):
+            uuid = label.get("uuid")
+            if not isinstance(uuid, str) or not uuid:
+                continue
+            cuda = label.get("v")
+            yield AutoDLImage(
+                id="base:" + uuid,
+                label=" / ".join(
+                    (*path, str(cuda) if cuda is not None else "")
+                ).strip(" /"),
+                kind="base",
+                uuid=uuid,
+                cuda=(
+                    str(cuda) if cuda is not None else None
+                ),
+                cpu_arch=_optional_str(
+                    label.get("cpu_arch"), uuid, "cpu_arch"
+                ),
+                chip_corp=_optional_str(
+                    label.get("chip_corp"), uuid, "chip_corp"
+                ),
+                raw=dict(node),
+            )
+        else:
+            raise AdapterError(
+                "AutoDL 响应格式异常: 镜像标签非法"
+            )
+
+
+_CUDA_FLOORS = {
+    "NVIDIA-Ampere": (11, 0),
+    "NVIDIA-Ada": (11, 3),
+    "NVIDIA-Blackwell": (12, 8),
+}
+
+
+def _cuda_version(value):
+    if value is None:
+        return None
+    parts = str(value).strip().split(".")
+    try:
+        major = int(parts[0])
+        minor = int(parts[1]) if len(parts) > 1 else 0
+    except (ValueError, IndexError):
+        return None
+    return major, minor
+
+
+def _image_cuda_ok(image, series) -> bool:
+    if not image.cuda:
+        return image.chip_corp != "nvidia"
+    version = _cuda_version(image.cuda)
+    if version is None:
+        return image.chip_corp != "nvidia"
+    floor = _CUDA_FLOORS.get(series or "", (0, 0))
+    return version >= floor
+
+
+def _instance(item, index: int) -> AutoDLInstance:
+    if not isinstance(item, dict):
+        raise AdapterError(
+            f"AutoDL 响应格式异常: instance[{index}] 不是对象"
+        )
+    uuid = item.get("uuid")
+    if not isinstance(uuid, str) or not uuid:
+        raise AdapterError(
+            f"AutoDL 响应格式异常: instance[{index}].uuid 非法"
+        )
+    name = item.get("name")
+    status = item.get("status")
+    gpu_name = item.get("gpu_name")
+    region = item.get("region_name") or item.get("region_sign")
+    machine_id = item.get("machine_id")
+    count = item.get("req_gpu_amount")
+    return AutoDLInstance(
+        uuid=uuid,
+        name=name if isinstance(name, str) else "",
+        status=status if isinstance(status, str) else "",
+        gpu_name=gpu_name if isinstance(gpu_name, str) else None,
+        gpu_count=(
+            count
+            if _is_non_negative_int(count)
+            else None
+        ),
+        region=region if isinstance(region, str) else None,
+        machine_id=(
+            machine_id if isinstance(machine_id, str) else None
+        ),
+        raw=dict(item),
+    )
 
 
 def _as_list(value):
