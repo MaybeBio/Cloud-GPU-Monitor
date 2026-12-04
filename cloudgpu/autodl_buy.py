@@ -5,10 +5,11 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 
 from cloudgpu.errors import (
-    AdapterError,
+    AuthFailedError,
     OrderRejectedError,
     OrderUncertainError,
 )
+from cloudgpu.orders import OrderConflictError
 
 
 @dataclass(frozen=True)
@@ -19,6 +20,7 @@ class BuyPlan:
     offer: object
     quote: object
     instance_name: str
+    region: object = None
 
 
 @dataclass(frozen=True)
@@ -108,6 +110,7 @@ def prepare_buy(
             offer=candidate,
             quote=quote,
             instance_name=name,
+            region=region,
         )
 
     raise NoCandidateError(
@@ -131,7 +134,7 @@ def execute_buy(
     candidates = adapter.search_candidates(
         gpu_model=plan.gpu_model,
         count=plan.count,
-        region=plan.offer.region or None,
+        region=plan.region,
     )
     offer = next(
         (
@@ -159,14 +162,17 @@ def execute_buy(
             "提交前复核失败: 报价超过 --max-hourly"
         )
 
-    order_id = store.create_intent(
-        instance_name=plan.instance_name,
-        machine_id=offer.machine_id,
-        gpu_model=plan.gpu_model,
-        gpu_count=plan.count,
-        image_id=plan.image.id,
-        hourly_total=quote.hourly_total,
-    )
+    try:
+        order_id = store.create_intent_if_clear(
+            instance_name=plan.instance_name,
+            machine_id=offer.machine_id,
+            gpu_model=plan.gpu_model,
+            gpu_count=plan.count,
+            image_id=plan.image.id,
+            hourly_total=quote.hourly_total,
+        )
+    except OrderConflictError as exc:
+        raise BuyBlockedError(str(exc)) from None
 
     try:
         instance_uuid = adapter.create_payg_order(
@@ -181,6 +187,9 @@ def execute_buy(
             "sold_out" if exc.kind == "sold_out" else "rejected"
         )
         store.mark_status(order_id, status, str(exc))
+        raise
+    except AuthFailedError as exc:
+        store.mark_status(order_id, "rejected", str(exc))
         raise
     except OrderUncertainError as exc:
         store.mark_status(order_id, "unknown", str(exc))
@@ -198,17 +207,16 @@ def execute_buy(
 
 def reconcile_orders(adapter, store) -> list:
     for order in store.blocking():
-        try:
-            rows = adapter.list_instances(
-                name=order["instance_name"]
-            )
-        except AdapterError:
-            continue
+        rows = adapter.list_instances(
+            name=order["instance_name"]
+        )
         match = next(
             (
                 row
                 for row in rows
-                if getattr(row, "uuid", None)
+                if getattr(row, "name", None)
+                == order["instance_name"]
+                and getattr(row, "uuid", None)
             ),
             None,
         )

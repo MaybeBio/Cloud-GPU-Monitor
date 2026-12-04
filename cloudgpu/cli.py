@@ -11,7 +11,6 @@ from typing import Optional, Sequence
 from cloudgpu.adapters.autodl import AutoDLAdapter
 from cloudgpu.adapters.gongji import GongjiAdapter
 from cloudgpu.adapters.gpugeek import GPUGeekAdapter
-from cloudgpu.adapters.gpugeek import GPUGeekAdapter
 from cloudgpu.adapters.gpushare import (
     GpuShareAdapter,
     is_valid_cuda_version,

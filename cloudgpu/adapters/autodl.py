@@ -967,6 +967,10 @@ class AutoDLAdapter:
             )
         code = response.get("code")
         message = response.get("msg")
+        if not isinstance(code, str) or not code:
+            raise OrderUncertainError(
+                "AutoDL 下单响应缺少 code"
+            )
         if code == "Success":
             data = response.get("data")
             if not isinstance(data, str) or not data.strip():

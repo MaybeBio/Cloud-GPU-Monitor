@@ -3,7 +3,7 @@ import unittest
 from datetime import datetime, timezone
 from pathlib import Path
 
-from cloudgpu.orders import OrderStore
+from cloudgpu.orders import OrderConflictError, OrderStore
 
 
 def clock():
@@ -71,3 +71,28 @@ class OrderStoreTests(unittest.TestCase):
         self.assertEqual(
             oct(store.path.stat().st_mode & 0o777), "0o600"
         )
+
+    def test_parent_directory_mode_unchanged(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            parent = Path(tmp) / "shared"
+            parent.mkdir()
+            parent.chmod(0o755)
+            store = OrderStore(parent / "orders.db")
+            self.intent(store)
+            self.assertEqual(
+                oct(parent.stat().st_mode & 0o777), "0o755"
+            )
+
+    def test_create_intent_if_clear_conflict(self):
+        store = self.make()
+        self.intent(store, name="cloudgpu-1")
+        with self.assertRaises(OrderConflictError):
+            store.create_intent_if_clear(
+                instance_name="cloudgpu-2",
+                machine_id="m-1",
+                gpu_model="RTX 4090",
+                gpu_count=1,
+                image_id="base:img",
+                hourly_total=4.2,
+            )
+        self.assertEqual(len(store.all()), 1)

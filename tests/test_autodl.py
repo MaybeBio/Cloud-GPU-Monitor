@@ -1130,3 +1130,38 @@ class CreateOrderTests(unittest.TestCase):
             adapter.search_candidates(
                 gpu_model="RTX 4090", count=1
             )
+
+    def test_authorize_failed_maps(self):
+        adapter, _ = self.make(
+            {"code": "AuthorizeFailed", "msg": "auth"}
+        )
+        with self.assertRaises(AuthFailedError):
+            adapter.create_payg_order(
+                machine_id="m-1",
+                count=1,
+                image=self.image(),
+                instance_name="cloudgpu-1",
+                price_info={"origin_price": 4200},
+            )
+
+    def test_non_dict_response_is_uncertain(self):
+        adapter, _ = self.make([])
+        with self.assertRaises(OrderUncertainError):
+            adapter.create_payg_order(
+                machine_id="m-1",
+                count=1,
+                image=self.image(),
+                instance_name="cloudgpu-1",
+                price_info={"origin_price": 4200},
+            )
+
+    def test_missing_code_is_uncertain(self):
+        adapter, _ = self.make({"msg": "weird"})
+        with self.assertRaises(OrderUncertainError):
+            adapter.create_payg_order(
+                machine_id="m-1",
+                count=1,
+                image=self.image(),
+                instance_name="cloudgpu-1",
+                price_info={"origin_price": 4200},
+            )

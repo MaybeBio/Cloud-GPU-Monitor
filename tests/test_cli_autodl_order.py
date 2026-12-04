@@ -89,7 +89,21 @@ class FakeAutoDL:
         return "u-1"
 
     def list_instances(self, *, name=""):
-        return list(self.instances)
+        if not self.instances:
+            return []
+        row = self.instances[0]
+        return [
+            AutoDLInstance(
+                row.uuid,
+                name or row.name,
+                row.status,
+                row.gpu_name,
+                row.gpu_count,
+                row.region,
+                row.machine_id,
+                row.raw,
+            )
+        ]
 
 
 def run_cli(argv, adapter, env):

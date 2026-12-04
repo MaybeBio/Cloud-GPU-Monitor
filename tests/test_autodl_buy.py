@@ -11,7 +11,11 @@ from cloudgpu.autodl_buy import (
     prepare_buy,
     reconcile_orders,
 )
-from cloudgpu.errors import OrderRejectedError, OrderUncertainError
+from cloudgpu.errors import (
+    AuthFailedError,
+    OrderRejectedError,
+    OrderUncertainError,
+)
 from cloudgpu.models import GpuOffer
 from cloudgpu.orders import OrderStore
 
@@ -49,8 +53,10 @@ class FakeAdapter:
         self.candidates = [offer()]
         self.quote = AutoDLQuote({"origin_price": 4200}, 4.2)
         self.create_error = None
+        self.create_hook = None
         self.created = []
         self.preview_calls = []
+        self.regions = []
         self.images = [
             AutoDLImage(
                 "base:img",
@@ -68,6 +74,7 @@ class FakeAdapter:
         return list(self.images)
 
     def search_candidates(self, *, gpu_model, count, region=None):
+        self.regions.append(region)
         return [
             item for item in self.candidates if item.free >= count
         ]
@@ -77,6 +84,8 @@ class FakeAdapter:
         return self.quote
 
     def create_payg_order(self, **kwargs):
+        if self.create_hook is not None:
+            self.create_hook(**kwargs)
         if self.create_error:
             raise self.create_error
         self.created.append(kwargs)
@@ -275,10 +284,153 @@ class BuyServiceTests(unittest.TestCase):
                 adapter, store, plan, max_hourly=5, clock=clock()
             )
 
+        order = store.all()[0]
+
         class Instance:
             uuid = "u-1"
+            name = order["instance_name"]
 
         adapter.list_instances = lambda *, name="": [Instance()]
         rows = reconcile_orders(adapter, store)
         self.assertEqual(rows[0]["status"], "created")
         self.assertEqual(store.blocking(), [])
+
+    def test_execute_auth_failed_marks_rejected(self):
+        adapter, store = self.make()
+        adapter.create_error = AuthFailedError("auth")
+        plan = prepare_buy(
+            adapter,
+            store,
+            gpu_model="RTX 4090",
+            count=1,
+            image_id="base:img",
+            max_hourly=5,
+            clock=clock(),
+        )
+        with self.assertRaises(AuthFailedError):
+            execute_buy(
+                adapter, store, plan, max_hourly=5, clock=clock()
+            )
+        self.assertEqual(
+            store.all()[0]["status"], "rejected"
+        )
+        self.assertEqual(store.blocking(), [])
+
+    def test_execute_uses_original_region(self):
+        from dataclasses import replace
+
+        adapter, store = self.make()
+        plan = prepare_buy(
+            adapter,
+            store,
+            gpu_model="RTX 4090",
+            count=1,
+            image_id="base:img",
+            region="西北B区",
+            max_hourly=5,
+            clock=clock(),
+        )
+        plan = replace(
+            plan,
+            offer=replace(
+                plan.offer, region="西北企业区"
+            ),
+        )
+        adapter.regions.clear()
+        execute_buy(
+            adapter, store, plan, max_hourly=5, clock=clock()
+        )
+        self.assertEqual(adapter.regions, ["西北B区"])
+
+    def test_execute_submits_rechecked_price(self):
+        adapter, store = self.make()
+        plan = prepare_buy(
+            adapter,
+            store,
+            gpu_model="RTX 4090",
+            count=1,
+            image_id="base:img",
+            max_hourly=5,
+            clock=clock(),
+        )
+        adapter.quote = AutoDLQuote(
+            {"origin_price": 4500}, 4.5
+        )
+        execute_buy(
+            adapter, store, plan, max_hourly=5, clock=clock()
+        )
+        self.assertEqual(
+            adapter.created[0]["price_info"]["origin_price"],
+            4500,
+        )
+
+    def test_ledger_exists_inside_create(self):
+        adapter, store = self.make()
+        seen = []
+        adapter.create_hook = lambda **kwargs: seen.append(
+            len(store.blocking())
+        )
+        plan = prepare_buy(
+            adapter,
+            store,
+            gpu_model="RTX 4090",
+            count=1,
+            image_id="base:img",
+            max_hourly=5,
+            clock=clock(),
+        )
+        execute_buy(
+            adapter, store, plan, max_hourly=5, clock=clock()
+        )
+        self.assertEqual(seen, [1])
+
+    def test_reconcile_requires_name_match(self):
+        adapter, store = self.make()
+        adapter.create_error = OrderUncertainError("timeout")
+        plan = prepare_buy(
+            adapter,
+            store,
+            gpu_model="RTX 4090",
+            count=1,
+            image_id="base:img",
+            max_hourly=5,
+            clock=clock(),
+        )
+        with self.assertRaises(OrderUncertainError):
+            execute_buy(
+                adapter, store, plan, max_hourly=5, clock=clock()
+            )
+
+        class Instance:
+            uuid = "u-other"
+            name = "unrelated"
+
+        adapter.list_instances = lambda *, name="": [Instance()]
+        reconcile_orders(adapter, store)
+        self.assertEqual(
+            store.all()[0]["status"], "unknown"
+        )
+
+    def test_reconcile_propagates_adapter_error(self):
+        adapter, store = self.make()
+        adapter.create_error = OrderUncertainError("timeout")
+        plan = prepare_buy(
+            adapter,
+            store,
+            gpu_model="RTX 4090",
+            count=1,
+            image_id="base:img",
+            max_hourly=5,
+            clock=clock(),
+        )
+        with self.assertRaises(OrderUncertainError):
+            execute_buy(
+                adapter, store, plan, max_hourly=5, clock=clock()
+            )
+
+        def fail(*, name=""):
+            raise AuthFailedError("auth")
+
+        adapter.list_instances = fail
+        with self.assertRaises(AuthFailedError):
+            reconcile_orders(adapter, store)

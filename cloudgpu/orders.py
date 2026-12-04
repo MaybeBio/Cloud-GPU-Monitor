@@ -6,6 +6,10 @@ from pathlib import Path
 
 DEFAULT_DB = Path.home() / ".cloudgpu" / "orders.db"
 
+
+class OrderConflictError(RuntimeError):
+    """存在未解决订单，不能创建新订单。"""
+
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS orders (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -41,7 +45,6 @@ class OrderStore:
         with self._connect() as conn:
             conn.execute(_SCHEMA)
         try:
-            self.path.parent.chmod(0o700)
             self.path.chmod(0o600)
         except OSError:
             pass
@@ -99,6 +102,69 @@ class OrderStore:
             raise ValueError(
                 f"实例名已存在: {instance_name}"
             ) from None
+
+    def create_intent_if_clear(
+        self,
+        *,
+        instance_name: str,
+        machine_id: str,
+        gpu_model: str,
+        gpu_count: int,
+        image_id: str,
+        hourly_total,
+    ) -> int:
+        now = self._now()
+        conn = self._connect()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            blocking = conn.execute(
+                """
+                SELECT 1 FROM orders
+                WHERE status IN ('submitting', 'unknown')
+                LIMIT 1
+                """
+            ).fetchone()
+            if blocking is not None:
+                conn.rollback()
+                raise OrderConflictError(
+                    "存在未解决的订单，请先对账"
+                )
+            cursor = conn.execute(
+                """
+                INSERT INTO orders (
+                    platform, instance_name, machine_id,
+                    gpu_model, gpu_count, image_id,
+                    hourly_total, status, created_at,
+                    updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    "autodl",
+                    instance_name,
+                    machine_id,
+                    gpu_model,
+                    gpu_count,
+                    image_id,
+                    hourly_total,
+                    "submitting",
+                    now,
+                    now,
+                ),
+            )
+            conn.commit()
+            return int(cursor.lastrowid)
+        except OrderConflictError:
+            raise
+        except sqlite3.IntegrityError:
+            conn.rollback()
+            raise ValueError(
+                f"实例名已存在: {instance_name}"
+            ) from None
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
 
     def mark_created(
         self, order_id: int, instance_uuid: str
