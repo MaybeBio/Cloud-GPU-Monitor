@@ -1,0 +1,19 @@
+{
+  "code": 0,
+  "message": "success",
+  "data": {
+    "tags": {
+      "GpuType": [
+        {"id": 29, "name": "A800-SXM4-80GB"},
+        {"id": 22, "name": "RTX-4090-24G"},
+        {"id": 25, "name": "RTX-4090-48G"}
+      ],
+      "gpuBrand": [{"id": 1, "name": "Nvidia"}],
+      "dcInfo": [
+        {"dcId": "qingyang-a", "dcName": "西北一区"},
+        {"dcId": "beijing-s", "dcName": "国产专区"}
+      ],
+      "dcGroups": null
+    }
+  }
+}

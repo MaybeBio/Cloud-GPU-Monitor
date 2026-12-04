@@ -24,6 +24,8 @@ class GPUGeekAdapter:
     MARKET_URL = MARKET_URL
     MARKET_PATH = MARKET_PATH
     BMS_PATH = "/api/v1/compute/market/bms"
+    MARKET_TAGS_PATH = "/api/v1/compute/market/tags"
+    BMS_TAGS_PATH = "/api/v1/compute/market/bms/tags"
     capabilities = AdapterCapabilities(
         read_only=True,
         machine_level=False,
@@ -159,6 +161,97 @@ class GPUGeekAdapter:
             )
         )
         return rows
+
+    def list_models(self, *, kind: str = "cloud") -> list:
+        if kind not in ("cloud", "bms"):
+            raise ValueError(f"未知 GPUGeek 市场类型: {kind}")
+        entries = {}
+        if kind == "cloud":
+            offers = self.list_offers(min_free=0)
+            for offer in offers:
+                entry = entries.setdefault(
+                    offer.gpu_model,
+                    {
+                        "name": offer.gpu_model,
+                        "count": 0,
+                        "min_price": None,
+                    },
+                )
+                entry["count"] += 1
+                if offer.price_per_hour is not None and (
+                    entry["min_price"] is None
+                    or offer.price_per_hour < entry["min_price"]
+                ):
+                    entry["min_price"] = offer.price_per_hour
+            tags = self._fetch_tags(self.MARKET_TAGS_PATH)
+        else:
+            rows = self.list_bms(min_available=0)
+            for row in rows:
+                entry = entries.setdefault(
+                    row["gpu_name"],
+                    {
+                        "name": row["gpu_name"],
+                        "count": 0,
+                        "min_price": None,
+                    },
+                )
+                entry["count"] += 1
+                if row["price_per_month"] is not None and (
+                    entry["min_price"] is None
+                    or row["price_per_month"] < entry["min_price"]
+                ):
+                    entry["min_price"] = row["price_per_month"]
+            tags = self._fetch_tags(self.BMS_TAGS_PATH)
+
+        for name in tags["models"]:
+            entries.setdefault(
+                name,
+                {"name": name, "count": 0, "min_price": None},
+            )
+        return sorted(entries.values(), key=lambda item: item["name"])
+
+    def list_regions(self, *, kind: str = "cloud") -> list:
+        if kind not in ("cloud", "bms"):
+            raise ValueError(f"未知 GPUGeek 市场类型: {kind}")
+        counts = {}
+        if kind == "cloud":
+            offers = self.list_offers(min_free=0)
+            for offer in offers:
+                name = offer.region or "未知"
+                counts[name] = counts.get(name, 0) + 1
+            tags = self._fetch_tags(self.MARKET_TAGS_PATH)
+        else:
+            rows = self.list_bms(min_available=0)
+            for row in rows:
+                name = row["region"] or "未知"
+                counts[name] = counts.get(name, 0) + 1
+            tags = self._fetch_tags(self.BMS_TAGS_PATH)
+
+        for name in tags["regions"]:
+            counts.setdefault(name, 0)
+        return [
+            {"name": name, "count": count}
+            for name, count in sorted(counts.items())
+        ]
+
+    def _fetch_tags(self, path: str) -> dict:
+        url = f"{self.BASE_URL}{path}"
+        headers = {
+            "User-Agent": "cloudgpu/0.1",
+            "Referer": self.MARKET_URL,
+            "Accept": "application/json",
+        }
+        try:
+            response = self._fetch(
+                "GET", url, headers, None, self.timeout
+            )
+        except AdapterError:
+            raise
+        except Exception as exc:
+            raise AdapterError(
+                f"请求 GPUGeek 失败: {type(exc).__name__}"
+            ) from None
+        return _parse_tags(response)
 
     def _fetch_all(self, path, page_size: int, max_pages: int):
         items, total, discount = self._fetch_page(
@@ -351,6 +444,88 @@ class GPUGeekAdapter:
                 "raw": dict(item),
             },
         )
+
+
+def _parse_tags(response) -> dict:
+    if not isinstance(response, dict):
+        raise AdapterError("GPUGeek 标签响应异常: 顶层不是对象")
+    code = response.get("code")
+    if isinstance(code, bool) or code != 0:
+        raise AdapterError(
+            f"GPUGeek 返回错误 code={code!r}: "
+            f"{response.get('message') or ''}"
+        )
+    data = response.get("data")
+    if not isinstance(data, dict):
+        raise AdapterError("GPUGeek 标签响应异常: 缺少 data")
+    tags = data.get("tags")
+    if not isinstance(tags, dict):
+        raise AdapterError("GPUGeek 标签响应异常: 缺少 tags")
+
+    gpu_types = tags.get("GpuType")
+    if not isinstance(gpu_types, list):
+        raise AdapterError(
+            "GPUGeek 标签响应异常: GpuType 不是数组"
+        )
+    models = []
+    for item in gpu_types:
+        if (
+            not isinstance(item, dict)
+            or not isinstance(item.get("name"), str)
+            or not item["name"].strip()
+        ):
+            raise AdapterError(
+                "GPUGeek 标签响应异常: GpuType 名称非法"
+            )
+        models.append(item["name"])
+
+    dc_info = tags.get("dcInfo")
+    if not isinstance(dc_info, list):
+        raise AdapterError(
+            "GPUGeek 标签响应异常: dcInfo 不是数组"
+        )
+    regions = []
+    for item in dc_info:
+        if (
+            not isinstance(item, dict)
+            or not isinstance(item.get("dcName"), str)
+            or not item["dcName"].strip()
+        ):
+            raise AdapterError(
+                "GPUGeek 标签响应异常: dcInfo 名称非法"
+            )
+        if item["dcName"] not in regions:
+            regions.append(item["dcName"])
+
+    groups = tags.get("dcGroups")
+    if groups is not None:
+        if not isinstance(groups, list):
+            raise AdapterError(
+                "GPUGeek 标签响应异常: dcGroups 不是数组"
+            )
+        for group in groups:
+            if not isinstance(group, dict):
+                raise AdapterError(
+                    "GPUGeek 标签响应异常: dcGroups 项非法"
+                )
+            datacenters = group.get("datacenters")
+            if not isinstance(datacenters, list):
+                raise AdapterError(
+                    "GPUGeek 标签响应异常: datacenters 不是数组"
+                )
+            for dc in datacenters:
+                if (
+                    not isinstance(dc, dict)
+                    or not isinstance(dc.get("dcName"), str)
+                    or not dc["dcName"].strip()
+                ):
+                    raise AdapterError(
+                        "GPUGeek 标签响应异常: 数据中心名称非法"
+                    )
+                if dc["dcName"] not in regions:
+                    regions.append(dc["dcName"])
+
+    return {"models": models, "regions": regions}
 
 
 def _bms_row(item) -> dict:

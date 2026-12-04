@@ -459,3 +459,92 @@ class BmsTests(unittest.TestCase):
         self.assertEqual(adapter.list_bms(min_available=0), [])
 
 
+class CatalogTests(unittest.TestCase):
+    def make(self):
+        market = load("gpugeek_market_page1.json")
+        bms = load("gpugeek_bms_page1.json")
+
+        def fetch(method, url, headers, body, timeout):
+            path = urlparse(url).path
+            if path == "/api/v1/compute/market/bms/tags":
+                return load("gpugeek_bms_tags.json")
+            if path == "/api/v1/compute/market/tags":
+                return load("gpugeek_market_tags.json")
+            if path == "/api/v1/compute/market/bms":
+                return bms
+            return market
+
+        return GPUGeekAdapter(
+            fetch=fetch,
+            clock=lambda: datetime(2026, 12, 4, tzinfo=timezone.utc),
+        )
+
+    def test_cloud_models_include_zero_inventory_catalog(self):
+        models = self.make().list_models()
+        by_name = {m["name"]: m for m in models}
+        self.assertEqual(by_name["A100-SXM4-80G"]["count"], 1)
+        self.assertAlmostEqual(
+            by_name["A100-SXM4-80G"]["min_price"], 6.01
+        )
+        self.assertEqual(by_name["RTX-4090-24G"]["count"], 1)
+        self.assertAlmostEqual(
+            by_name["RTX-4090-24G"]["min_price"], 4.5
+        )
+        self.assertEqual(by_name["H100-SXM5-80G"]["count"], 0)
+        self.assertIsNone(by_name["H100-SXM5-80G"]["min_price"])
+
+    def test_cloud_regions_include_zero_inventory_catalog(self):
+        regions = {
+            r["name"]: r["count"]
+            for r in self.make().list_regions()
+        }
+        self.assertEqual(regions["西北一区"], 1)
+        self.assertEqual(regions["北京一区"], 1)
+        self.assertEqual(regions["上海一区"], 0)
+
+    def test_bms_models_and_regions(self):
+        adapter = self.make()
+        models = {m["name"]: m for m in adapter.list_models(kind="bms")}
+        self.assertEqual(models["A800-SXM4-80GB"]["count"], 1)
+        self.assertEqual(models["A800-SXM4-80GB"]["min_price"], 26000.0)
+        self.assertEqual(models["RTX-4090-24G"]["count"], 3)
+        self.assertEqual(models["RTX-4090-24G"]["min_price"], 8050.0)
+        self.assertEqual(models["RTX-4090-48G"]["count"], 0)
+        regions = {
+            r["name"]: r["count"]
+            for r in adapter.list_regions(kind="bms")
+        }
+        self.assertEqual(regions["西北一区"], 3)
+        self.assertEqual(regions["北美一区"], 1)
+        self.assertEqual(regions["国产专区"], 0)
+
+    def test_invalid_kind_raises(self):
+        adapter = self.make()
+        with self.assertRaises(ValueError):
+            adapter.list_models(kind="gpu")
+        with self.assertRaises(ValueError):
+            adapter.list_regions(kind="gpu")
+
+    def test_bad_tags_raise(self):
+        market = load("gpugeek_market_page1.json")
+        bms = load("gpugeek_bms_page1.json")
+
+        def fetch(method, url, headers, body, timeout):
+            path = urlparse(url).path
+            if path in (
+                "/api/v1/compute/market/tags",
+                "/api/v1/compute/market/bms/tags",
+            ):
+                return {"code": 1, "message": "boom", "data": {}}
+            if path == "/api/v1/compute/market/bms":
+                return bms
+            return market
+
+        adapter = GPUGeekAdapter(fetch=fetch)
+        with self.assertRaises(AdapterError):
+            adapter.list_models()
+        with self.assertRaises(AdapterError):
+            adapter.list_regions(kind="bms")
+
+
+

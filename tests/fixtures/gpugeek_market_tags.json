@@ -1,0 +1,27 @@
+{
+  "code": 0,
+  "message": "success",
+  "data": {
+    "tags": {
+      "GpuType": [
+        {"id": 36, "name": "A100-SXM4-80G"},
+        {"id": 40, "name": "H100-SXM5-80G"}
+      ],
+      "gpuBrand": [{"id": 1, "name": "Nvidia"}],
+      "dcInfo": [
+        {"dcId": "qingyang-a", "dcName": "西北一区"},
+        {"dcId": "beijing-s", "dcName": "北京一区"},
+        {"dcId": "shanghai-a", "dcName": "上海一区"}
+      ],
+      "dcGroups": [
+        {
+          "groupName": "国内",
+          "datacenters": [
+            {"dcId": "qingyang-a", "dcName": "西北一区"},
+            {"dcId": "beijing-s", "dcName": "北京一区"}
+          ]
+        }
+      ]
+    }
+  }
+}
