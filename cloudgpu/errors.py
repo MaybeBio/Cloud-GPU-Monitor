@@ -21,3 +21,15 @@ class OrderRejectedError(AdapterError):
 
 class OrderUncertainError(AdapterError):
     """下单请求可能已到达平台，但无法确认结果。"""
+
+
+class TaskRejectedError(AdapterError):
+    """平台明确拒绝任务创建或生命周期操作。"""
+
+    def __init__(self, message, code=None):
+        super().__init__(message)
+        self.code = code
+
+
+class TaskUncertainError(AdapterError):
+    """任务创建请求可能已到达平台，但无法确认结果。"""

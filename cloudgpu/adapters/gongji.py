@@ -10,7 +10,14 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Mapping, Optional
 
-from cloudgpu.errors import AdapterError, AuthFailedError, AuthRequiredError
+from cloudgpu.errors import (
+    AdapterError,
+    AuthFailedError,
+    AuthRequiredError,
+    TaskRejectedError,
+    TaskUncertainError,
+)
+from cloudgpu.gongji_auth import build_headers, load_private_key
 from cloudgpu.models import AdapterCapabilities, GpuOffer
 
 Fetch = Callable[[str, str, dict, Optional[dict], float], object]
@@ -43,6 +50,9 @@ class GongjiAdapter:
         fetch: Optional[Fetch] = None,
         env: Optional[Mapping[str, str]] = None,
         clock=None,
+        private_key=None,
+        private_key_file=None,
+        version: str = VERSION,
     ) -> None:
         self._explicit_token = (token or "").strip()
         self._token_env = token_env
@@ -55,6 +65,19 @@ class GongjiAdapter:
         self._fetch = fetch or _http_json
         self._env = os.environ if env is None else env
         self._clock = clock or (lambda: datetime.now(timezone.utc))
+        self.version = version
+        self._private_key = private_key
+        key_path = private_key_file
+        if key_path is None:
+            key_path = self._env.get(
+                "CLOUDGPU_GONGJI_KEY_FILE"
+            )
+        if key_path is None:
+            default_key = Path.home() / ".cloudgpu" / "gongji.key"
+            if default_key.exists():
+                key_path = default_key
+        if self._private_key is None and key_path:
+            self._private_key = load_private_key(key_path)
 
     def _resolve_token(self) -> str:
         if self._explicit_token:
@@ -89,25 +112,45 @@ class GongjiAdapter:
             )
         return token
 
-    def _headers(self) -> dict:
+    def _headers(self, path: str, body: str = "{}") -> dict:
         token = self.require_token()
         timestamp = int(self._clock().timestamp() * 1000)
-        return {
-            "token": token,
-            "timestamp": str(timestamp),
-            "version": VERSION,
-            "Content-Type": "application/json",
-        }
+        return build_headers(
+            path=path,
+            token=token,
+            version=self.version,
+            timestamp=timestamp,
+            body=body,
+            private_key=self._private_key,
+        )
 
-    def _fetch_resources(self) -> list:
-        params = {
-            "task_type": "Deployment",
-            "device_type": "GpuDevice",
-        }
-        url = f"{self.BASE_URL}{self.PATH}?{urllib.parse.urlencode(params)}"
+    def _request(
+        self,
+        method: str,
+        path: str,
+        params=None,
+        payload=None,
+    ):
+        body = (
+            "{}"
+            if payload is None
+            else json.dumps(payload, ensure_ascii=False)
+        )
+        sign_path = path
+        if method == "GET" and params:
+            sign_path = (
+                path + "?" + urllib.parse.urlencode(params)
+            )
+            url = self.BASE_URL + sign_path
+        else:
+            url = self.BASE_URL + path
         try:
             response = self._fetch(
-                "GET", url, self._headers(), None, self.timeout
+                method,
+                url,
+                self._headers(sign_path, body),
+                payload,
+                self.timeout,
             )
         except AdapterError:
             raise
@@ -115,7 +158,16 @@ class GongjiAdapter:
             raise AdapterError(
                 f"请求共绩失败: {type(exc).__name__}"
             ) from None
-        return _validate_response(response)
+        return response
+
+    def _fetch_resources(self) -> list:
+        params = {
+            "task_type": "Deployment",
+            "device_type": "GpuDevice",
+        }
+        return _validate_response(
+            self._request("GET", self.PATH, params=params)
+        )
 
     def list_resources(
         self,
@@ -310,6 +362,220 @@ class GongjiAdapter:
             {"name": name, "count": count}
             for name, count in sorted(counts.items())
         ]
+
+    def list_tasks(
+        self,
+        *,
+        status: str = "Running,Pending,Paused",
+        page_size: int = 20,
+        max_pages: int = 20,
+    ) -> list:
+        if not isinstance(status, str) or not status:
+            raise ValueError("status 不能为空")
+        if page_size < 1 or max_pages < 1:
+            raise ValueError("page_size/max_pages 必须大于 0")
+        page = 1
+        rows = []
+        seen = set()
+        while True:
+            data = _validate_task_data(
+                self._request(
+                    "GET",
+                    "/api/deployment/task/search",
+                    params={
+                        "type": "Deployment",
+                        "status": status,
+                        "page": page,
+                        "page_size": page_size,
+                    },
+                )
+            )
+            items = data.get("results")
+            if not isinstance(items, list):
+                raise AdapterError(
+                    "共绩任务响应异常: results 不是数组"
+                )
+            for index, item in enumerate(items):
+                if not isinstance(item, dict):
+                    raise AdapterError(
+                        f"共绩任务响应异常: results[{index}] 不是对象"
+                    )
+                task_id = item.get("task_id")
+                if (
+                    isinstance(task_id, bool)
+                    or not isinstance(task_id, int)
+                    or task_id <= 0
+                ):
+                    raise AdapterError(
+                        f"共绩任务响应异常: task_id 非法"
+                    )
+                if task_id in seen:
+                    continue
+                seen.add(task_id)
+                rows.append(dict(item))
+            if not items or len(items) < page_size:
+                break
+            if page >= max_pages:
+                raise AdapterError(
+                    "共绩任务列表分页超过 max_pages"
+                )
+            page += 1
+        return rows
+
+    def task_detail(self, task_id: int) -> dict:
+        _validate_task_id(task_id)
+        data = _validate_task_data(
+            self._request(
+                "GET",
+                "/api/deployment/task/detail",
+                params={"task_id": task_id},
+            )
+        )
+        if not data:
+            raise AdapterError(f"共绩任务不存在: {task_id}")
+        return data
+
+    def create_task(
+        self,
+        *,
+        task_name: str,
+        image: str,
+        ports,
+        mark: str,
+        resource: dict,
+        env=None,
+        command=None,
+        args=None,
+    ) -> int:
+        if not isinstance(task_name, str) or not task_name:
+            raise ValueError("task_name 不能为空")
+        if not isinstance(image, str) or not image:
+            raise ValueError("image 不能为空")
+        if not isinstance(mark, str) or not mark:
+            raise ValueError("mark 不能为空")
+        if not isinstance(resource, dict):
+            raise ValueError("resource 必须是对象")
+        port_list = [int(port) for port in ports]
+        if not port_list or any(
+            port <= 0 or port > 65535 for port in port_list
+        ):
+            raise ValueError("ports 非法")
+
+        service = {
+            "service_name": task_name,
+            "service_image": image,
+            "remote_ports": [
+                {"service_port": port} for port in port_list
+            ],
+        }
+        if env:
+            service["env"] = env
+        if command is not None or args is not None:
+            service["start_script_v2"] = {
+                "command": command,
+                "args": args or [],
+            }
+        body = {
+            "task_type": "Deployment",
+            "task_name": task_name,
+            "points": 1,
+            "resources": [
+                {"mark": mark, "resource": dict(resource)}
+            ],
+            "services": [service],
+        }
+        try:
+            response = self._request(
+                "POST",
+                "/api/deployment/task/create",
+                payload=body,
+            )
+        except AdapterError as exc:
+            raise TaskUncertainError(str(exc)) from None
+        data = _validate_task_data(response, uncertain=True)
+        task_id = data.get("task_id") if isinstance(data, dict) else None
+        if (
+            isinstance(task_id, bool)
+            or not isinstance(task_id, int)
+            or task_id <= 0
+        ):
+            raise TaskUncertainError(
+                "共绩创建任务响应缺少 task_id"
+            )
+        return task_id
+
+    def pause_task(self, task_id: int) -> dict:
+        return self._task_action(
+            "/api/deployment/task/pause", task_id
+        )
+
+    def recover_task(self, task_id: int) -> dict:
+        return self._task_action(
+            "/api/deployment/task/recover", task_id
+        )
+
+    def stop_task(self, task_id: int) -> dict:
+        return self._task_action(
+            "/api/deployment/task/stop", task_id
+        )
+
+    def _task_action(self, path: str, task_id: int) -> dict:
+        _validate_task_id(task_id)
+        return _validate_task_data(
+            self._request(
+                "POST", path, payload={"task_id": task_id}
+            )
+        )
+
+
+def _validate_task_id(task_id: int) -> None:
+    if (
+        isinstance(task_id, bool)
+        or not isinstance(task_id, int)
+        or task_id <= 0
+    ):
+        raise ValueError("task_id 必须是正整数")
+
+
+def _validate_task_data(response, uncertain: bool = False) -> dict:
+    if not isinstance(response, dict):
+        if uncertain:
+            raise TaskUncertainError(
+                "共绩任务响应不是对象"
+            )
+        raise AdapterError("共绩任务响应格式异常: 顶层不是对象")
+    code = response.get("code")
+    code_text = "" if code is None else str(code)
+    if code_text not in ("0000", "200"):
+        message = str(
+            response.get("message") or response.get("msg") or ""
+        )
+        lower = message.lower()
+        if any(
+            word in lower
+            for word in ("token", "expired", "invalid", "sign", "auth")
+        ):
+            raise AuthFailedError(
+                f"共绩鉴权失败: {message}"
+                if message
+                else "共绩鉴权失败"
+            )
+        raise TaskRejectedError(
+            f"共绩返回错误 code={code_text}: {message}",
+            code=code_text,
+        )
+    data = response.get("data")
+    if data is None:
+        return {}
+    if not isinstance(data, dict):
+        if uncertain:
+            raise TaskUncertainError(
+                "共绩任务响应 data 不是对象"
+            )
+        raise AdapterError(
+            "共绩任务响应格式异常: data 不是对象"
+        )
+    return data
 
 
 def _merge_devices(results) -> list:

@@ -11,7 +11,13 @@ from cloudgpu.adapters.gongji import (
     GongjiAdapter,
     _http_json,
 )
-from cloudgpu.errors import AdapterError, AuthFailedError, AuthRequiredError
+from cloudgpu.errors import (
+    AdapterError,
+    AuthFailedError,
+    AuthRequiredError,
+    TaskRejectedError,
+    TaskUncertainError,
+)
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -317,3 +323,211 @@ class ValidationTests(unittest.TestCase):
         self.assertEqual(len(labels), 2)
         self.assertTrue(any("16C/64G" in label for label in labels))
         self.assertTrue(any("32C/128G" in label for label in labels))
+
+
+class FakeSigningKey:
+    def __init__(self):
+        self.calls = []
+        self.signature = b"sig"
+
+    def sign(self, data, padding, hash_obj):
+        self.calls.append(data)
+        return self.signature
+
+
+def routed_adapter(routes, token="tok", private_key=None):
+    calls = []
+
+    def fetch(method, url, headers, body, timeout):
+        calls.append((method, url, headers, body, timeout))
+        path = url.split("https://openapi.suanli.cn", 1)[1]
+        path = path.split("?", 1)[0]
+        response = routes[path]
+        if isinstance(response, list):
+            response = response.pop(0)
+        if isinstance(response, Exception):
+            raise response
+        return response
+
+    adapter = GongjiAdapter(
+        token=token,
+        private_key=private_key,
+        fetch=fetch,
+        env={},
+        clock=lambda: datetime(2026, 12, 4, tzinfo=timezone.utc),
+    )
+    return adapter, calls
+
+
+class GongjiAuthTests(unittest.TestCase):
+    def test_simple_token_headers(self):
+        adapter, calls = routed_adapter(
+            {
+                "/api/deployment/task/search": {
+                    "code": "0000",
+                    "data": {"results": []},
+                }
+            }
+        )
+        adapter.list_tasks()
+        headers = calls[0][2]
+        self.assertEqual(headers["token"], "tok")
+        self.assertEqual(headers["version"], "1.0.0")
+        self.assertNotIn("sign_str", headers)
+
+    def test_rsa_headers(self):
+        key = FakeSigningKey()
+        adapter, calls = routed_adapter(
+            {
+                "/api/deployment/task/search": {
+                    "code": "0000",
+                    "data": {"results": []},
+                }
+            },
+            private_key=key,
+        )
+        adapter.list_tasks()
+        headers = calls[0][2]
+        self.assertEqual(headers["sign_str"], "c2ln")
+        signed = key.calls[0].decode()
+        self.assertIn("tok", signed)
+        self.assertIn("1.0.0", signed)
+
+
+class GongjiTaskTests(unittest.TestCase):
+    def test_list_tasks_paginates_and_dedupes(self):
+        routes = {
+            "/api/deployment/task/search": [
+                {
+                    "code": "0000",
+                    "data": {
+                        "results": [
+                            {"task_id": 1, "task_name": "a", "status": "Running"},
+                            {"task_id": 2, "task_name": "b", "status": "Pending"},
+                        ]
+                    },
+                },
+                {
+                    "code": "0000",
+                    "data": {
+                        "results": [
+                            {"task_id": 2, "task_name": "b", "status": "Pending"},
+                            {"task_id": 3, "task_name": "c", "status": "End"},
+                        ]
+                    },
+                },
+                {"code": "0000", "data": {"results": []}},
+            ]
+        }
+        adapter, calls = routed_adapter(routes)
+        rows = adapter.list_tasks(page_size=2)
+        self.assertEqual([row["task_id"] for row in rows], [1, 2, 3])
+        self.assertEqual(len(calls), 3)
+
+    def test_task_detail(self):
+        adapter, _ = routed_adapter(
+            {
+                "/api/deployment/task/detail": {
+                    "code": "0000",
+                    "data": {"task_id": 1, "task_name": "a"},
+                }
+            }
+        )
+        self.assertEqual(adapter.task_detail(1)["task_name"], "a")
+
+    def test_create_task_payload_and_id(self):
+        adapter, calls = routed_adapter(
+            {
+                "/api/deployment/task/create": {
+                    "code": "0000",
+                    "data": {"task_id": 42},
+                }
+            }
+        )
+        task_id = adapter.create_task(
+            task_name="cloudgpu-1",
+            image="img:tag",
+            ports=[8080, 6006],
+            mark="mark-1",
+            resource={
+                "gpu_name": "RTX 4090",
+                "gpu_count": 1,
+                "region": "广东",
+                "device_name": "d1",
+            },
+        )
+        self.assertEqual(task_id, 42)
+        body = calls[0][3]
+        self.assertEqual(body["task_type"], "Deployment")
+        self.assertEqual(body["task_name"], "cloudgpu-1")
+        self.assertEqual(body["points"], 1)
+        resource = body["resources"][0]
+        self.assertEqual(resource["mark"], "mark-1")
+        self.assertEqual(resource["resource"]["gpu_name"], "RTX 4090")
+        service = body["services"][0]
+        self.assertEqual(service["service_image"], "img:tag")
+        self.assertEqual(
+            service["remote_ports"],
+            [{"service_port": 8080}, {"service_port": 6006}],
+        )
+
+    def test_create_rejected(self):
+        adapter, _ = routed_adapter(
+            {
+                "/api/deployment/task/create": {
+                    "code": "4001",
+                    "message": "no resource",
+                }
+            }
+        )
+        with self.assertRaises(TaskRejectedError):
+            adapter.create_task(
+                task_name="x", image="img", ports=[8080],
+                mark="m", resource={},
+            )
+
+    def test_create_uncertain(self):
+        adapter, _ = routed_adapter(
+            {
+                "/api/deployment/task/create": TimeoutError("timeout")
+            }
+        )
+        with self.assertRaises(TaskUncertainError):
+            adapter.create_task(
+                task_name="x", image="img", ports=[8080],
+                mark="m", resource={},
+            )
+
+    def test_create_missing_task_id(self):
+        adapter, _ = routed_adapter(
+            {
+                "/api/deployment/task/create": {
+                    "code": "0000",
+                    "data": {},
+                }
+            }
+        )
+        with self.assertRaises(TaskUncertainError):
+            adapter.create_task(
+                task_name="x", image="img", ports=[8080],
+                mark="m", resource={},
+            )
+
+    def test_lifecycle_calls(self):
+        routes = {
+            "/api/deployment/task/pause": {"code": "0000", "data": {}},
+            "/api/deployment/task/recover": {"code": "0000", "data": {}},
+            "/api/deployment/task/stop": {"code": "0000", "data": {}},
+        }
+        adapter, calls = routed_adapter(routes)
+        adapter.pause_task(1)
+        adapter.recover_task(1)
+        adapter.stop_task(1)
+        self.assertEqual(
+            [call[3] for call in calls],
+            [
+                {"task_id": 1},
+                {"task_id": 1},
+                {"task_id": 1},
+            ],
+        )
