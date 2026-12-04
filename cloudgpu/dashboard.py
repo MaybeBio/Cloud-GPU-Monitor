@@ -15,6 +15,7 @@ class DashboardState:
     last_started_at: object = None
     last_finished_at: object = None
     refreshing: bool = False
+    paused: bool = False
 
 
 class DashboardService:
@@ -38,44 +39,70 @@ class DashboardService:
         self._lock = threading.Lock()
         self._state = DashboardState()
         self._stop_event = threading.Event()
+        self._paused_event = threading.Event()
+        self._refresh_lock = threading.Lock()
         self._thread = None
 
     def refresh(self):
-        started = _now_text(self._clock())
-        with self._lock:
-            previous = self._state.snapshot
-            self._state = DashboardState(
-                snapshot=previous,
-                last_error=self._state.last_error,
-                last_started_at=started,
-                last_finished_at=self._state.last_finished_at,
-                refreshing=True,
-            )
+        if not self._refresh_lock.acquire(blocking=False):
+            return None
         try:
-            snapshot = collect_snapshot(
-                self.config,
-                adapters=self.adapters,
-                env=self.env,
-            )
-        except Exception as exc:
+            started = _now_text(self._clock())
             with self._lock:
+                previous = self._state.snapshot
                 self._state = DashboardState(
                     snapshot=previous,
-                    last_error=str(exc),
+                    last_error=self._state.last_error,
+                    last_started_at=started,
+                    last_finished_at=self._state.last_finished_at,
+                    refreshing=True,
+                    paused=self._state.paused,
+                )
+            try:
+                snapshot = collect_snapshot(
+                    self.config,
+                    adapters=self.adapters,
+                    env=self.env,
+                )
+            except Exception as exc:
+                with self._lock:
+                    self._state = DashboardState(
+                        snapshot=previous,
+                        last_error=str(exc),
+                        last_started_at=started,
+                        last_finished_at=_now_text(self._clock()),
+                        refreshing=False,
+                        paused=self._state.paused,
+                    )
+                return None
+            with self._lock:
+                self._state = DashboardState(
+                    snapshot=snapshot,
+                    last_error=None,
                     last_started_at=started,
                     last_finished_at=_now_text(self._clock()),
                     refreshing=False,
+                    paused=self._state.paused,
                 )
-            return None
+            return snapshot
+        finally:
+            self._refresh_lock.release()
+
+    def set_paused(self, paused: bool) -> None:
         with self._lock:
+            state = self._state
             self._state = DashboardState(
-                snapshot=snapshot,
-                last_error=None,
-                last_started_at=started,
-                last_finished_at=_now_text(self._clock()),
-                refreshing=False,
+                snapshot=state.snapshot,
+                last_error=state.last_error,
+                last_started_at=state.last_started_at,
+                last_finished_at=state.last_finished_at,
+                refreshing=state.refreshing,
+                paused=bool(paused),
             )
-        return snapshot
+        if paused:
+            self._paused_event.set()
+        else:
+            self._paused_event.clear()
 
     def start(self) -> None:
         if self._thread is not None and self._thread.is_alive():
@@ -110,7 +137,8 @@ class DashboardService:
     def _run(self) -> None:
         self.refresh()
         while not self._stop_event.wait(self.next_delay()):
-            self.refresh()
+            if not self._paused_event.is_set():
+                self.refresh()
 
 
 def snapshot_rows(snapshot) -> list:
@@ -173,6 +201,7 @@ def snapshot_payload(state: DashboardState) -> dict:
         "last_started_at": state.last_started_at,
         "last_finished_at": state.last_finished_at,
         "refreshing": state.refreshing,
+        "paused": state.paused,
     }
 
 

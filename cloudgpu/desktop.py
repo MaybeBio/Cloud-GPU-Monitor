@@ -43,12 +43,6 @@ def main(argv=None) -> int:
     parser.add_argument("--config", default=None)
     args = parser.parse_args(argv)
 
-    path = _config_path(args.config)
-    if not path.exists():
-        path = _pick_config()
-        if path is None:
-            return 2
-
     try:
         import tkinter as tk
         from tkinter import messagebox, ttk
@@ -59,6 +53,12 @@ def main(argv=None) -> int:
             file=sys.stderr,
         )
         return 2
+
+    path = _config_path(args.config)
+    if not path.exists():
+        path = _pick_config()
+        if path is None:
+            return 2
 
     try:
         config = load_config(path)
@@ -94,6 +94,7 @@ class DesktopApp:
         self.config_path = config_path
         self.tk = tk
         self.after_id = None
+        self.refresh_thread = None
         self.closed = False
 
         root.title("cloudgpu 空闲监控")
@@ -137,7 +138,9 @@ class DesktopApp:
         tk.Label(
             root, text="查询错误", anchor="w"
         ).pack(fill="x", padx=10)
-        self.errors = tk.Text(root, height=6, wrap="word")
+        self.errors = tk.Text(
+            root, height=6, wrap="word", state="disabled"
+        )
         self.errors.pack(fill="x", padx=10, pady=(0, 8))
 
         self.service.start()
@@ -145,9 +148,15 @@ class DesktopApp:
         root.protocol("WM_DELETE_WINDOW", self.close)
 
     def refresh(self) -> None:
-        threading.Thread(
+        if (
+            self.refresh_thread is not None
+            and self.refresh_thread.is_alive()
+        ):
+            return
+        self.refresh_thread = threading.Thread(
             target=self.service.refresh, daemon=True
-        ).start()
+        )
+        self.refresh_thread.start()
 
     def _poll(self) -> None:
         if self.closed:
@@ -184,8 +193,10 @@ class DesktopApp:
         ]
         if state.last_error:
             lines.append(f"刷新失败: {state.last_error}")
+        self.errors.configure(state="normal")
         self.errors.delete("1.0", "end")
         self.errors.insert("1.0", "\n".join(lines))
+        self.errors.configure(state="disabled")
 
     def close(self) -> None:
         self.closed = True

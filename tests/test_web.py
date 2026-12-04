@@ -11,7 +11,11 @@ from cloudgpu.cli import main
 from cloudgpu.dashboard import DashboardState
 from cloudgpu.models import GpuOffer
 from cloudgpu.snapshot import Snapshot, SnapshotError, SnapshotItem
-from cloudgpu.web import create_web_server
+from cloudgpu.web import (
+    _browser_host,
+    _lan_notice,
+    create_web_server,
+)
 
 
 def offer():
@@ -134,3 +138,17 @@ class WebCliTests(unittest.TestCase):
             )
         self.assertEqual(code, 2)
         self.assertIn("错误", err.getvalue())
+
+
+class WebHelpersTests(unittest.TestCase):
+    def test_browser_host(self):
+        self.assertEqual(_browser_host("0.0.0.0"), "127.0.0.1")
+        self.assertEqual(_browser_host("192.168.1.5"), "192.168.1.5")
+        self.assertEqual(_browser_host("::1"), "[::1]")
+
+    def test_lan_notice(self):
+        self.assertIn(
+            "未鉴权", _lan_notice("192.168.1.5", True)
+        )
+        self.assertIsNone(_lan_notice("127.0.0.1", True))
+        self.assertIsNone(_lan_notice("192.168.1.5", False))

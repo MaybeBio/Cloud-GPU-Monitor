@@ -71,6 +71,55 @@ class RenderTests(unittest.TestCase):
         self.assertLessEqual(len(lines), 3)
         self.assertTrue(all(len(line) <= 30 for line in lines))
 
+    def test_paused_and_error_cap(self):
+        snap = Snapshot(
+            items=(SnapshotItem("a", offer()),),
+            errors=tuple(
+                SnapshotError(f"t{i}", "autodl", f"e{i}")
+                for i in range(5)
+            ),
+            checked_at="t",
+            targets_ok=0,
+            targets_total=5,
+        )
+        lines = render_tui(
+            DashboardState(snap, None, "a", "b", False, True),
+            width=120,
+            height=40,
+            config_path="x",
+        )
+        text = "\n".join(lines)
+        self.assertIn("已暂停", text)
+        self.assertEqual(
+            len(
+                [
+                    line for line in lines
+                    if line.startswith("  t")
+                ]
+            ),
+            3,
+        )
+
+    def test_total_none(self):
+        item_offer = offer()
+        item_offer = type(item_offer)(
+            **{**item_offer.__dict__, "total": None}
+        )
+        snap = Snapshot(
+            items=(SnapshotItem("a", item_offer),),
+            errors=(),
+            checked_at="t",
+            targets_ok=1,
+            targets_total=1,
+        )
+        lines = render_tui(
+            DashboardState(snap, None, "a", "b", False),
+            width=100,
+            height=20,
+            config_path="x",
+        )
+        self.assertIn("1/?", "\n".join(lines))
+
     def test_price_none(self):
         snap = Snapshot(
             items=(SnapshotItem("a", offer(price=None)),),

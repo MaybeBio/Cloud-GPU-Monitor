@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import threading
+
 from cloudgpu.dashboard import (
     DashboardService,
     format_free,
@@ -16,7 +18,10 @@ def render_tui(state, *, width, height, config_path) -> list:
     ok = snapshot.targets_ok if snapshot else 0
     total = snapshot.targets_total if snapshot else 0
     finished = state.last_finished_at or "-"
-    status = "刷新中" if state.refreshing else ""
+    status = (
+        "已暂停" if state.paused
+        else ("刷新中" if state.refreshing else "")
+    )
     lines = [
         f"cloudgpu  {config_path}",
         f"更新 {finished}  target {ok}/{total}  "
@@ -40,7 +45,7 @@ def render_tui(state, *, width, height, config_path) -> list:
         lines.append("错误:")
         lines.extend(
             f"  {error.target} ({error.platform}): {error.error}"
-            for error in snapshot.errors
+            for error in snapshot.errors[:3]
         )
 
     if state.last_error:
@@ -97,6 +102,15 @@ def run_tui(
     label = str(config_path) if config_path else "config"
     try:
         curses.wrapper(_loop, service, label)
+    except curses.error as exc:
+        import sys
+
+        print(
+            f"错误: 无法启动终端界面: {exc}；"
+            "请使用 cloudgpu web 或桌面程序",
+            file=sys.stderr,
+        )
+        return 2
     finally:
         service.stop()
     return 0
@@ -133,4 +147,10 @@ def _loop(stdscr, service, label) -> None:
         if key in (ord("q"), ord("Q")):
             break
         if key in (ord("r"), ord("R")):
-            service.refresh()
+            threading.Thread(
+                target=service.refresh, daemon=True
+            ).start()
+        if key in (ord("p"), ord("P")):
+            service.set_paused(
+                not service.state().paused
+            )

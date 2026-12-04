@@ -111,6 +111,61 @@ class ServiceTests(unittest.TestCase):
             service.stop()
         self.assertIsNotNone(service.state().snapshot)
 
+    def test_refresh_serialized(self):
+        started = threading.Event()
+        release = threading.Event()
+        calls = []
+
+        def slow(*args, **kwargs):
+            calls.append(1)
+            started.set()
+            release.wait(1)
+            return snapshot()
+
+        service = DashboardService(config())
+        with patch(
+            "cloudgpu.dashboard.collect_snapshot", side_effect=slow
+        ):
+            thread = threading.Thread(target=service.refresh)
+            thread.start()
+            started.wait(1)
+            self.assertIsNone(service.refresh())
+            release.set()
+            thread.join(1)
+        self.assertEqual(len(calls), 1)
+
+    def test_loop_survives_refresh_error(self):
+        service = DashboardService(config(0.01, 0))
+        effects = [RuntimeError("boom"), snapshot()]
+
+        def collect(*args, **kwargs):
+            if effects:
+                item = effects.pop(0)
+                if isinstance(item, Exception):
+                    raise item
+                return item
+            return snapshot()
+
+        with patch(
+            "cloudgpu.dashboard.collect_snapshot", side_effect=collect
+        ):
+            service.start()
+            deadline = time.time() + 1.0
+            while (
+                service.state().snapshot is None
+                and time.time() < deadline
+            ):
+                time.sleep(0.01)
+            service.stop()
+        self.assertIsNotNone(service.state().snapshot)
+
+    def test_pause_state(self):
+        service = DashboardService(config())
+        service.set_paused(True)
+        self.assertTrue(service.state().paused)
+        service.set_paused(False)
+        self.assertFalse(service.state().paused)
+
     def test_state_refreshing(self):
         started = threading.Event()
         release = threading.Event()

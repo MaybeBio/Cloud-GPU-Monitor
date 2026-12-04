@@ -68,8 +68,13 @@ def run_web(
         active, host=host, port=port
     )
     actual_port = server.server_address[1]
-    url = f"http://127.0.0.1:{actual_port}/"
+    url = f"http://{_browser_host(host)}:{actual_port}/"
     print(f"Web 面板: {url}")
+    notice = _lan_notice(host, allow_lan)
+    if notice:
+        import sys
+
+        print(notice, file=sys.stderr)
     active.start()
     if open_browser:
         webbrowser.open(url)
@@ -86,3 +91,20 @@ def run_web(
 
 def _is_loopback(host: str) -> bool:
     return host in ("127.0.0.1", "localhost", "::1")
+
+
+def _browser_host(host: str) -> str:
+    if host in ("0.0.0.0", "::", ""):
+        return "127.0.0.1"
+    if host == "::1":
+        return "[::1]"
+    return host
+
+
+def _lan_notice(host: str, allow_lan: bool):
+    if allow_lan and not _is_loopback(host):
+        return (
+            "警告: Web 面板未鉴权，当前绑定 "
+            f"{host}，局域网内可见"
+        )
+    return None
