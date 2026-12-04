@@ -17,7 +17,11 @@ from cloudgpu.adapters.gpushare import (
 )
 from cloudgpu.adapters.matpool import MatpoolAdapter
 from cloudgpu.adapters.mornai import MornAIAdapter
-from cloudgpu.config import ConfigError, load_config
+from cloudgpu.config import (
+    ConfigError,
+    KNOWN_PLATFORMS,
+    load_config,
+)
 from cloudgpu.errors import (
     AdapterError,
     AuthFailedError,
@@ -31,6 +35,7 @@ from cloudgpu.notify import (
     NotifierConfigError,
     build_notifiers,
 )
+from cloudgpu.snapshot import collect_snapshot
 from cloudgpu.watch import (
     SchedulerOptions,
     WatchOptions,
@@ -421,6 +426,24 @@ def build_parser() -> argparse.ArgumentParser:
         "--kind", choices=("cloud", "bms"), default="cloud"
     )
     gpugeek_regions.add_argument("--json", action="store_true")
+
+    find = subparsers.add_parser(
+        "find", help="跨平台空闲快照"
+    )
+    find.add_argument("--config", required=True)
+    find.add_argument(
+        "--platform",
+        action="append",
+        choices=tuple(sorted(KNOWN_PLATFORMS)),
+        default=[],
+    )
+    find.add_argument(
+        "--gpu",
+        action="append",
+        default=[],
+        metavar="TEXT",
+    )
+    find.add_argument("--json", action="store_true")
     return parser
 
 
@@ -460,6 +483,8 @@ def main(
         return _run_matpool(args, adapter=adapter)
     if args.command == "gpugeek":
         return _run_gpugeek(args, adapter=adapter)
+    if args.command == "find":
+        return _run_find(args, adapters=adapters, env=env)
     return 2
 
 
@@ -1530,6 +1555,120 @@ def _print_gpugeek_regions(regions) -> None:
     print(f"{'-' * 16} {'-' * 6}")
     for item in regions:
         print(f"{item['name']:<16} {item['count']:>6}")
+
+
+def _run_find(args, *, adapters=None, env=None) -> int:
+    try:
+        config = load_config(args.config)
+    except ConfigError as exc:
+        print(f"错误: {exc}", file=sys.stderr)
+        return 2
+
+    snapshot = collect_snapshot(
+        config,
+        adapters=adapters,
+        env=env,
+        platforms=tuple(args.platform) or None,
+    )
+    if snapshot.targets_total == 0:
+        print("错误: 没有匹配的 target", file=sys.stderr)
+        return 2
+
+    patterns = [item.casefold() for item in args.gpu if item]
+    if patterns:
+        items = [
+            item
+            for item in snapshot.items
+            if any(
+                pattern
+                in (
+                    f"{item.offer.gpu_model} "
+                    f"{item.offer.display_name} "
+                    f"{item.offer.description}"
+                ).casefold()
+                for pattern in patterns
+            )
+        ]
+    else:
+        items = list(snapshot.items)
+
+    if args.json:
+        print(
+            json.dumps(
+                {
+                    "checked_at": snapshot.checked_at,
+                    "targets_ok": snapshot.targets_ok,
+                    "targets_total": snapshot.targets_total,
+                    "offers": [
+                        {
+                            **item.offer.to_dict(),
+                            "target": item.target,
+                        }
+                        for item in items
+                    ],
+                    "errors": [
+                        {
+                            "target": error.target,
+                            "platform": error.platform,
+                            "error": error.error,
+                        }
+                        for error in snapshot.errors
+                    ],
+                },
+                ensure_ascii=False,
+            )
+        )
+    else:
+        for error in snapshot.errors:
+            print(
+                f"错误: {error.target} "
+                f"({error.platform}): {error.error}",
+                file=sys.stderr,
+            )
+        if items:
+            _print_find_table(items)
+        else:
+            print("没有符合条件的空闲资源")
+        print(
+            f"共 {len(items)} 条空闲，"
+            f"{snapshot.targets_ok}/{snapshot.targets_total} "
+            "个 target 成功",
+            file=sys.stderr,
+        )
+
+    return 0 if snapshot.targets_ok > 0 else 3
+
+
+def _print_find_table(items) -> None:
+    print(
+        f"{'TARGET':<16} {'PLATFORM':<10} {'KIND':<10} "
+        f"{'GPU':<22} {'REGION':<12} {'FREE/TOTAL':>10} "
+        f"{'PRICE/H':>9} {'VRAM':>6}"
+    )
+    print(
+        f"{'-' * 16} {'-' * 10} {'-' * 10} {'-' * 22} "
+        f"{'-' * 12} {'-' * 10} {'-' * 9} {'-' * 6}"
+    )
+    for item in items:
+        offer = item.offer
+        price = (
+            f"¥{offer.price_per_hour:.2f}"
+            if offer.price_per_hour is not None
+            else "-"
+        )
+        total = offer.total if offer.total is not None else "?"
+        vram = (
+            f"{offer.gpu_memory_gb}G"
+            if offer.gpu_memory_gb is not None
+            else "-"
+        )
+        print(
+            f"{item.target:<16} {offer.platform:<10} "
+            f"{(offer.service_kind or '-'):<10} "
+            f"{offer.gpu_model:<22} {(offer.region or '-'):<12} "
+            f"{f'{offer.free}/{total}':>10} {price:>9} "
+            f"{vram:>6}"
+        )
 
 
 def _run_gongji(args, *, adapter=None, env=None) -> int:
