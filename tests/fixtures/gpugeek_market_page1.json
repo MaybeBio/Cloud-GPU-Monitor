@@ -1,0 +1,46 @@
+{
+  "code": 0,
+  "message": "success",
+  "data": {
+    "total": 2,
+    "pn": 1,
+    "ps": 100,
+    "instanceDiscount": "0.9",
+    "list": [
+      {
+        "gpuName": "A100-SXM4-80G",
+        "gpuNum": 8,
+        "gpuUsedNum": 8,
+        "cpuName": "AMD EPYC 7763 64-Core Processor",
+        "cpuCoreNum": 31,
+        "memorySize": 136365211648,
+        "vRam": "80",
+        "price": "6.68",
+        "discount": "0",
+        "regionName": "西北地区",
+        "dcId": "qingyang-a",
+        "dcName": "西北一区",
+        "labelId": 0,
+        "labelName": "",
+        "createdAt": "2026-01-20 15:41:58"
+      },
+      {
+        "gpuName": "RTX-4090-24G",
+        "gpuNum": 8,
+        "gpuUsedNum": 4,
+        "cpuName": "AMD EPYC 7542 32-Core Processor",
+        "cpuCoreNum": 128,
+        "memorySize": 1099511627776,
+        "vRam": "24",
+        "price": "5.00",
+        "discount": "0",
+        "regionName": "华北地区",
+        "dcId": "beijing-s",
+        "dcName": "北京一区",
+        "labelId": 1,
+        "labelName": "新上架",
+        "createdAt": "2026-02-01 10:00:00"
+      }
+    ]
+  }
+}
