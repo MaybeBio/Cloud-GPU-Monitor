@@ -1075,3 +1075,58 @@ class CreateOrderTests(unittest.TestCase):
                 instance_name="cloudgpu-1",
                 price_info={"origin_price": 4200},
             )
+
+    def test_search_candidates_skips_offline_bad_rows(self):
+        adapter, _ = routed_adapter(
+            {
+                "/machine/gpu_type": models_response(),
+                "/user/machine/list": {
+                    "code": "Success",
+                    "data": {
+                        "result_total": 1,
+                        "list": [
+                            {
+                                "machine_id": "m-offline",
+                                "gpu_name": "RTX 4090",
+                                "gpu_idle_num": "bad",
+                                "gpu_number": "bad",
+                                "on_line": 3,
+                                "payg_price": "bad",
+                            }
+                        ],
+                    },
+                },
+            }
+        )
+        self.assertEqual(
+            adapter.search_candidates(
+                gpu_model="RTX 4090", count=1
+            ),
+            [],
+        )
+
+    def test_search_candidates_online_bad_row_raises(self):
+        adapter, _ = routed_adapter(
+            {
+                "/machine/gpu_type": models_response(),
+                "/user/machine/list": {
+                    "code": "Success",
+                    "data": {
+                        "result_total": 1,
+                        "list": [
+                            {
+                                "machine_id": "m-online",
+                                "gpu_name": "RTX 4090",
+                                "gpu_idle_num": "bad",
+                                "gpu_number": 8,
+                                "on_line": 1,
+                            }
+                        ],
+                    },
+                },
+            }
+        )
+        with self.assertRaises(AdapterError):
+            adapter.search_candidates(
+                gpu_model="RTX 4090", count=1
+            )

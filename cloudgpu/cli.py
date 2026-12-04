@@ -11,12 +11,20 @@ from typing import Optional, Sequence
 from cloudgpu.adapters.autodl import AutoDLAdapter
 from cloudgpu.adapters.gongji import GongjiAdapter
 from cloudgpu.adapters.gpugeek import GPUGeekAdapter
+from cloudgpu.adapters.gpugeek import GPUGeekAdapter
 from cloudgpu.adapters.gpushare import (
     GpuShareAdapter,
     is_valid_cuda_version,
 )
 from cloudgpu.adapters.matpool import MatpoolAdapter
 from cloudgpu.adapters.mornai import MornAIAdapter
+from cloudgpu.autodl_buy import (
+    BuyBlockedError,
+    NoCandidateError,
+    execute_buy,
+    prepare_buy,
+    reconcile_orders,
+)
 from cloudgpu.config import (
     ConfigError,
     KNOWN_PLATFORMS,
@@ -26,6 +34,8 @@ from cloudgpu.errors import (
     AdapterError,
     AuthFailedError,
     AuthRequiredError,
+    OrderRejectedError,
+    OrderUncertainError,
 )
 from cloudgpu.jobs import build_jobs
 from cloudgpu.lock import FileLock, LockError
@@ -35,6 +45,7 @@ from cloudgpu.notify import (
     NotifierConfigError,
     build_notifiers,
 )
+from cloudgpu.orders import OrderStore
 from cloudgpu.snapshot import collect_snapshot
 from cloudgpu.watch import (
     SchedulerOptions,
@@ -250,6 +261,55 @@ def build_parser() -> argparse.ArgumentParser:
     )
     autodl_machines.add_argument("--json", action="store_true")
     autodl_machines.add_argument("--token-file", default=None)
+
+    autodl_images = autodl_sub.add_parser(
+        "images", help="可用镜像"
+    )
+    autodl_images.add_argument("--gpu", required=True)
+    autodl_images.add_argument("--json", action="store_true")
+    autodl_images.add_argument("--token-file", default=None)
+
+    autodl_buy = autodl_sub.add_parser(
+        "buy", help="准备/执行 payg 下单"
+    )
+    autodl_buy.add_argument("--gpu", required=True)
+    autodl_buy.add_argument("--image", required=True)
+    autodl_buy.add_argument(
+        "--count", type=int, default=1, metavar="N"
+    )
+    autodl_buy.add_argument("--region", default=None)
+    autodl_buy.add_argument(
+        "--max-hourly", type=float, default=None, metavar="N"
+    )
+    autodl_buy.add_argument(
+        "--name-prefix", default="cloudgpu"
+    )
+    autodl_buy.add_argument(
+        "--execute", action="store_true"
+    )
+    autodl_buy.add_argument("--json", action="store_true")
+    autodl_buy.add_argument("--token-file", default=None)
+
+    autodl_instances = autodl_sub.add_parser(
+        "instances", help="当前实例"
+    )
+    autodl_instances.add_argument("--json", action="store_true")
+    autodl_instances.add_argument("--token-file", default=None)
+
+    autodl_orders = autodl_sub.add_parser(
+        "orders", help="本地订单台账"
+    )
+    autodl_orders.add_argument("--json", action="store_true")
+    autodl_orders.add_argument(
+        "--reconcile", action="store_true"
+    )
+    autodl_orders.add_argument(
+        "--resolve", type=int, default=None, metavar="ID"
+    )
+    autodl_orders.add_argument(
+        "--not-created", action="store_true"
+    )
+    autodl_orders.add_argument("--token-file", default=None)
 
     gpushare = subparsers.add_parser(
         "gpushare", help="恒源云只读查询"
@@ -1096,6 +1156,11 @@ def _run_autodl(args, *, adapter=None, env=None) -> int:
         env=resolved_env,
     )
     command = args.autodl_command
+
+    if command in ("images", "buy", "instances", "orders"):
+        return _run_autodl_order(
+            args, active=active, env=resolved_env
+        )
 
     try:
         if command == "models":
@@ -1990,6 +2055,240 @@ def _print_gpushare_regions(regions) -> None:
     print(f"{'-' * 16} {'-' * 6}")
     for item in regions:
         print(f"{item['name']:<16} {item['count']:>6}")
+
+
+def _run_autodl_order(args, *, active, env) -> int:
+    command = args.autodl_command
+    store = OrderStore(env.get("CLOUDGPU_ORDERS_DB"))
+
+    try:
+        if command == "images":
+            images = active.list_images(gpu_model=args.gpu)
+            if args.json:
+                print(
+                    json.dumps(
+                        {
+                            "platform": "autodl",
+                            "images": [
+                                asdict(image) for image in images
+                            ],
+                        },
+                        ensure_ascii=False,
+                    )
+                )
+            else:
+                _print_autodl_images(images)
+        elif command == "buy":
+            if args.execute and args.max_hourly is None:
+                print(
+                    "错误: --execute 必须提供 --max-hourly",
+                    file=sys.stderr,
+                )
+                return 2
+            plan = prepare_buy(
+                active,
+                store,
+                gpu_model=args.gpu,
+                count=args.count,
+                image_id=args.image,
+                region=args.region,
+                max_hourly=args.max_hourly,
+                name_prefix=args.name_prefix,
+            )
+            if not args.execute:
+                if args.json:
+                    print(
+                        json.dumps(
+                            {
+                                "platform": "autodl",
+                                "mode": "dry-run",
+                                "plan": _plan_dict(plan),
+                            },
+                            ensure_ascii=False,
+                        )
+                    )
+                else:
+                    _print_autodl_plan(plan)
+                return 0
+
+            result = execute_buy(
+                active,
+                store,
+                plan,
+                max_hourly=args.max_hourly,
+            )
+            if args.json:
+                print(
+                    json.dumps(
+                        {
+                            "platform": "autodl",
+                            "mode": "execute",
+                            "status": result.status,
+                            "order_id": result.order_id,
+                            "instance_uuid": result.instance_uuid,
+                            "plan": _plan_dict(plan),
+                        },
+                        ensure_ascii=False,
+                    )
+                )
+            else:
+                _print_autodl_result(result)
+        elif command == "instances":
+            rows = active.list_instances()
+            if args.json:
+                print(
+                    json.dumps(
+                        {
+                            "platform": "autodl",
+                            "instances": [
+                                asdict(row) for row in rows
+                            ],
+                        },
+                        ensure_ascii=False,
+                    )
+                )
+            else:
+                _print_autodl_instances(rows)
+        elif command == "orders":
+            if args.resolve is not None:
+                if not args.not_created:
+                    print(
+                        "错误: --resolve 需要 --not-created",
+                        file=sys.stderr,
+                    )
+                    return 2
+                store.resolve_not_created(args.resolve)
+            rows = (
+                reconcile_orders(active, store)
+                if args.reconcile
+                else store.all()
+            )
+            if args.json:
+                print(
+                    json.dumps(
+                        {
+                            "platform": "autodl",
+                            "orders": rows,
+                        },
+                        ensure_ascii=False,
+                    )
+                )
+            else:
+                _print_autodl_orders(rows)
+        else:
+            return 2
+    except AuthRequiredError as exc:
+        print(f"错误: {exc}", file=sys.stderr)
+        return 2
+    except AuthFailedError as exc:
+        print(f"错误: {exc}", file=sys.stderr)
+        return 3
+    except (BuyBlockedError, ValueError) as exc:
+        print(f"错误: {exc}", file=sys.stderr)
+        return 2
+    except NoCandidateError as exc:
+        print(f"错误: {exc}", file=sys.stderr)
+        return 3
+    except OrderRejectedError as exc:
+        print(f"错误: {exc}", file=sys.stderr)
+        return 3
+    except OrderUncertainError as exc:
+        print(f"错误: {exc}", file=sys.stderr)
+        print(
+            "提醒: 订单结果未知，已写入台账；请运行 "
+            "autodl orders --reconcile",
+            file=sys.stderr,
+        )
+        return 4
+    except AdapterError as exc:
+        print(f"错误: {exc}", file=sys.stderr)
+        return 3
+    return 0
+
+
+def _plan_dict(plan) -> dict:
+    return {
+        "gpu_model": plan.gpu_model,
+        "count": plan.count,
+        "machine_id": plan.offer.machine_id,
+        "region": plan.offer.region,
+        "image": plan.image.id,
+        "hourly_total": plan.quote.hourly_total,
+        "instance_name": plan.instance_name,
+    }
+
+
+def _print_autodl_images(images) -> None:
+    print(f"{'ID':<28} {'KIND':<8} {'CUDA':<8} LABEL")
+    print(f"{'-' * 28} {'-' * 8} {'-' * 8} {'-' * 30}")
+    for image in images:
+        print(
+            f"{image.id:<28} {image.kind:<8} "
+            f"{(image.cuda or '-'):<8} {image.label}"
+        )
+
+
+def _print_autodl_plan(plan) -> None:
+    print("dry-run: 未提交订单")
+    print(f"机器    {plan.offer.machine_id}")
+    print(f"地区    {plan.offer.region or '-'}")
+    print(f"GPU     {plan.gpu_model} × {plan.count}")
+    print(f"镜像    {plan.image.id}")
+    print(f"小时价  ¥{plan.quote.hourly_total:.2f}")
+    print(f"实例名  {plan.instance_name}")
+    print("增加 --execute --max-hourly N 才会真实下单")
+
+
+def _print_autodl_result(result) -> None:
+    print(f"订单 {result.order_id} 已创建")
+    print(f"状态    {result.status}")
+    print(f"实例 ID {result.instance_uuid}")
+    print(f"实例名  {result.plan.instance_name}")
+    print(f"小时价  ¥{result.quote.hourly_total:.2f}")
+
+
+def _print_autodl_instances(rows) -> None:
+    print(
+        f"{'UUID':<24} {'NAME':<20} {'STATUS':<12} "
+        f"{'GPU':<16} {'COUNT':>5} {'REGION':<12} MACHINE"
+    )
+    print(
+        f"{'-' * 24} {'-' * 20} {'-' * 12} {'-' * 16} "
+        f"{'-' * 5} {'-' * 12} {'-' * 12}"
+    )
+    for row in rows:
+        print(
+            f"{row.uuid:<24} {row.name:<20} {row.status:<12} "
+            f"{(row.gpu_name or '-'):<16} "
+            f"{(row.gpu_count if row.gpu_count is not None else '-'):>5} "
+            f"{(row.region or '-'):<12} "
+            f"{row.machine_id or '-'}"
+        )
+
+
+def _print_autodl_orders(rows) -> None:
+    print(
+        f"{'ID':>4} {'STATUS':<12} {'INSTANCE_NAME':<28} "
+        f"{'GPU':<12} {'COUNT':>5} {'PRICE':>8} "
+        f"{'UUID':<24} ERROR"
+    )
+    print(
+        f"{'-' * 4} {'-' * 12} {'-' * 28} {'-' * 12} "
+        f"{'-' * 5} {'-' * 8} {'-' * 24} {'-' * 20}"
+    )
+    for row in rows:
+        price = (
+            f"¥{row['hourly_total']:.2f}"
+            if row["hourly_total"] is not None
+            else "-"
+        )
+        print(
+            f"{row['id']:>4} {row['status']:<12} "
+            f"{row['instance_name']:<28} "
+            f"{row['gpu_model']:<12} {row['gpu_count']:>5} "
+            f"{price:>8} {(row['instance_uuid'] or '-'):<24} "
+            f"{row['error'] or ''}"
+        )
 
 
 def _print_autodl_models(models) -> None:

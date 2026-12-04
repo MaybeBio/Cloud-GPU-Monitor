@@ -558,8 +558,6 @@ class AutoDLAdapter:
             )
         machine_id = item.get("machine_id")
         gpu_name = item.get("gpu_name")
-        idle = item.get("gpu_idle_num")
-        total = item.get("gpu_number")
         if not isinstance(machine_id, str) or not machine_id:
             raise AdapterError(
                 f"AutoDL 响应格式异常: machine/list[{index}].machine_id 非法"
@@ -567,14 +565,6 @@ class AutoDLAdapter:
         if not isinstance(gpu_name, str) or not gpu_name:
             raise AdapterError(
                 f"AutoDL 响应格式异常: {machine_id}.gpu_name 非法"
-            )
-        if not _is_non_negative_int(idle):
-            raise AdapterError(
-                f"AutoDL 响应格式异常: {machine_id}.gpu_idle_num 非法"
-            )
-        if not _is_non_negative_int(total):
-            raise AdapterError(
-                f"AutoDL 响应格式异常: {machine_id}.gpu_number 非法"
             )
 
         if item.get("on_line") in (0, 3, 4, 5, 6):
@@ -590,6 +580,17 @@ class AutoDLAdapter:
             and max_instances <= bound
         ):
             return None
+
+        idle = item.get("gpu_idle_num")
+        total = item.get("gpu_number")
+        if not _is_non_negative_int(idle):
+            raise AdapterError(
+                f"AutoDL 响应格式异常: {machine_id}.gpu_idle_num 非法"
+            )
+        if not _is_non_negative_int(total):
+            raise AdapterError(
+                f"AutoDL 响应格式异常: {machine_id}.gpu_number 非法"
+            )
 
         if idle < min_idle:
             return None
@@ -666,9 +667,9 @@ class AutoDLAdapter:
             "cpu_arch": [model.cpu_arch],
             "chip_corp": [model.chip_corp],
         }
-        base = self._call("GET", "/image/all", filters)
+        base = self._call("POST", "/image/all", filters)
         private = self._call(
-            "GET", "/image/private/get", filters
+            "POST", "/image/private/get", filters
         )
         if not isinstance(base, list):
             raise AdapterError(
