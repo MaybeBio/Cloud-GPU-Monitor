@@ -326,6 +326,62 @@ class ConfigLoadTests(unittest.TestCase):
                     with self.assertRaises(ConfigError):
                         load_config(write_config(tmp, data))
 
+    def test_gpugeek_target_fields(self):
+        data = base_config()
+        data["targets"] = [
+            {
+                "name": "gpugeek-a100",
+                "platform": "gpugeek",
+                "gpu": "A100",
+                "region": "西北",
+                "min_free": 1,
+                "max_price": 7,
+                "min_vram": 40,
+                "min_ram": 8,
+            }
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            config = load_config(write_config(tmp, data))
+        options = config.targets[0].options
+        self.assertEqual(options["gpu"], "A100")
+        self.assertEqual(options["region"], "西北")
+        self.assertEqual(options["max_price"], 7.0)
+        self.assertEqual(options["min_vram"], 40.0)
+        self.assertEqual(options["min_ram"], 8.0)
+
+    def test_gpugeek_accepts_single_item_lists(self):
+        data = base_config()
+        data["targets"] = [
+            {
+                "name": "gpugeek",
+                "platform": "gpugeek",
+                "gpu": ["A100"],
+                "region": ["西北"],
+            }
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            config = load_config(write_config(tmp, data))
+        options = config.targets[0].options
+        self.assertEqual(options["gpu"], "A100")
+        self.assertEqual(options["region"], "西北")
+
+    def test_gpugeek_invalid_fields_raise(self):
+        cases = [
+            ("gpu", ["A100", "4090"]),
+            ("region", ["西北", "北京"]),
+            ("max_price", -1),
+            ("min_cuda", "12.4"),
+        ]
+        for key, value in cases:
+            with self.subTest(key=key):
+                data = base_config()
+                target = {"name": "gpugeek", "platform": "gpugeek"}
+                target[key] = value
+                data["targets"] = [target]
+                with tempfile.TemporaryDirectory() as tmp:
+                    with self.assertRaises(ConfigError):
+                        load_config(write_config(tmp, data))
+
     def test_missing_or_invalid_json_raises(self):
         with tempfile.TemporaryDirectory() as tmp:
             with self.assertRaises(ConfigError):

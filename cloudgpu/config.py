@@ -19,6 +19,7 @@ KNOWN_PLATFORMS = {
     "gpushare",
     "gongji",
     "matpool",
+    "gpugeek",
 }
 TOP_LEVEL_KEYS = {
     "interval",
@@ -201,7 +202,7 @@ def _parse_target(item, index: int, platforms: dict) -> TargetConfig:
             "gpu": gpu,
             "min_free": min_free,
         }
-    elif platform in ("gongji", "matpool"):
+    elif platform in ("gongji", "matpool", "gpugeek"):
         allowed = COMMON_TARGET_KEYS | {
             "gpu",
             "region",
