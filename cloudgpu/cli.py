@@ -614,6 +614,22 @@ def build_parser() -> argparse.ArgumentParser:
         "tui", help="Linux 终端监控面板"
     )
     tui.add_argument("--config", default=None)
+    tui.add_argument("--platform", default=None)
+    tui.add_argument("--target", default=None)
+    tui.add_argument("--gpu", default="")
+    tui.add_argument(
+        "--min-free", type=int, default=0, metavar="N"
+    )
+    tui.add_argument(
+        "--max-price", type=float, default=None, metavar="N"
+    )
+    tui.add_argument(
+        "--sort",
+        choices=(
+            "price-asc", "price-desc", "free-desc", "target"
+        ),
+        default="price-asc",
+    )
 
     web = subparsers.add_parser(
         "web", help="Linux Web 监控面板（本机/局域网）"
@@ -1768,14 +1784,35 @@ def _run_tui(args, *, adapters=None, env=None) -> int:
     except ConfigError as exc:
         print(f"错误: {exc}", file=sys.stderr)
         return 2
-    from cloudgpu.tui import run_tui
+    from cloudgpu.tui import TuiView, run_tui
 
+    if args.min_free < 0:
+        print(
+            "错误: --min-free 不能为负数",
+            file=sys.stderr,
+        )
+        return 2
+    if args.max_price is not None and args.max_price < 0:
+        print(
+            "错误: --max-price 不能为负数",
+            file=sys.stderr,
+        )
+        return 2
+    view = TuiView(
+        platform=args.platform,
+        target=args.target,
+        search=args.gpu,
+        min_free=args.min_free,
+        max_price=args.max_price,
+        sort=args.sort,
+    )
     try:
         return run_tui(
             config,
             config_path=str(path),
             adapters=adapters,
             env=env,
+            view=view,
         )
     except KeyboardInterrupt:
         return 0

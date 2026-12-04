@@ -12,7 +12,14 @@ from cloudgpu.cli import main
 from cloudgpu.dashboard import DashboardState
 from cloudgpu.models import GpuOffer
 from cloudgpu.snapshot import Snapshot, SnapshotError, SnapshotItem
-from cloudgpu.tui import render_tui, run_tui
+from cloudgpu.tui import (
+    TuiView,
+    display_width,
+    pad_cells,
+    render_tui,
+    run_tui,
+    truncate_cells,
+)
 
 
 def offer(price=2.5):
@@ -175,3 +182,168 @@ class TuiCliTests(unittest.TestCase):
                 code = run_tui(config, config_path="x")
         self.assertEqual(code, 2)
         self.assertIn("curses", err.getvalue())
+
+
+def make_offer(platform="autodl", model="RTX 4090", price=2.5,
+               free=1, region="西北B区"):
+    return GpuOffer(
+        platform=platform,
+        service_kind="machine",
+        gpu_model=model,
+        display_name=model,
+        description="",
+        gpu_memory_gb=24,
+        free=free,
+        total=8,
+        region=region,
+        machine_id="m-1",
+        price_per_hour=price,
+        url="https://example.com",
+        checked_at="2026-12-04T12:00:00Z",
+        extra={},
+    )
+
+
+def rows():
+    items = (
+        SnapshotItem("a", make_offer(price=3.0, free=1)),
+        SnapshotItem(
+            "b",
+            make_offer(
+                platform="matpool",
+                model="NVIDIA A100",
+                price=1.0,
+                free=5,
+                region="13区",
+            ),
+        ),
+        SnapshotItem(
+            "c",
+            make_offer(price=None, free=2, region="北京B区"),
+        ),
+    )
+    snap = Snapshot(items, (), "t", 1, 1)
+    from cloudgpu.dashboard import snapshot_rows
+
+    return snapshot_rows(snap)
+
+
+class ViewTests(unittest.TestCase):
+    def test_display_width_and_truncate(self):
+        self.assertEqual(display_width("西北B区"), 7)
+        self.assertEqual(display_width("ABC"), 3)
+        self.assertEqual(
+            display_width(pad_cells("西北B区", 9)), 9
+        )
+        self.assertEqual(truncate_cells("西北B区", 5), "西北B")
+
+    def test_filter(self):
+        from cloudgpu.tui import filter_rows
+
+        result = filter_rows(
+            rows(),
+            TuiView(
+                platform="autodl", search="4090",
+                min_free=1, max_price=4,
+            ),
+        )
+        self.assertEqual([r["target"] for r in result], ["a"])
+
+    def test_sort(self):
+        from cloudgpu.tui import sort_rows
+
+        asc = sort_rows(rows(), "price-asc")
+        self.assertEqual(
+            [r["price_per_hour"] for r in asc],
+            [1.0, 3.0, None],
+        )
+        desc = sort_rows(rows(), "price-desc")
+        self.assertEqual(
+            [r["price_per_hour"] for r in desc],
+            [3.0, 1.0, None],
+        )
+
+    def test_visible_rows_clamps(self):
+        from cloudgpu.tui import visible_rows
+
+        view = TuiView(scroll=10)
+        window, start, total = visible_rows(rows(), view, 2)
+        self.assertEqual(total, 3)
+        self.assertEqual(start, 1)
+        self.assertEqual(len(window), 2)
+        self.assertEqual(view.scroll, 1)
+
+    def test_help_overlay(self):
+        lines = render_tui(
+            state(),
+            TuiView(help=True),
+            width=80,
+            height=20,
+            config_path="x",
+        )
+        self.assertIn("按键帮助", "\n".join(lines))
+
+    def test_render_scrolled_rows(self):
+        items = tuple(
+            SnapshotItem(
+                f"t{i}",
+                make_offer(price=float(i + 1), free=1),
+            )
+            for i in range(10)
+        )
+        snap = Snapshot(items, (), "t", 1, 1)
+        view = TuiView(sort="price-asc", scroll=2)
+        lines = render_tui(
+            DashboardState(snap, None, "a", "b", False),
+            view,
+            width=100,
+            height=12,
+            config_path="x",
+        )
+        self.assertIn("行 3-7 / 10", "\n".join(lines))
+
+
+class TuiArgsTests(unittest.TestCase):
+    def test_bad_sort_exits(self):
+        with self.assertRaises(SystemExit):
+            main(["tui", "--sort", "bad"])
+
+    def test_initial_view(self):
+        import tempfile, json
+        from pathlib import Path
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "config.json"
+            path.write_text(
+                json.dumps(
+                    {
+                        "targets": [
+                            {"name": "m", "platform": "mornai"}
+                        ]
+                    }
+                ),
+                encoding="utf-8",
+            )
+            with patch(
+                "cloudgpu.tui.run_tui", return_value=0
+            ) as mocked:
+                code = main(
+                    [
+                        "tui", "--config", str(path),
+                        "--platform", "autodl",
+                        "--target", "t1",
+                        "--gpu", "4090",
+                        "--min-free", "2",
+                        "--max-price", "3",
+                        "--sort", "free-desc",
+                    ]
+                )
+        self.assertEqual(code, 0)
+        view = mocked.call_args.kwargs["view"]
+        self.assertEqual(view.platform, "autodl")
+        self.assertEqual(view.target, "t1")
+        self.assertEqual(view.search, "4090")
+        self.assertEqual(view.min_free, 2)
+        self.assertEqual(view.max_price, 3)
+        self.assertEqual(view.sort, "free-desc")
