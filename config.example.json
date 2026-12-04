@@ -1,0 +1,25 @@
+{
+  "interval": 30,
+  "jitter": 5,
+  "state_file": "~/.cloudgpu/state.json",
+  "notify": ["terminal"],
+  "targets": [
+    {
+      "name": "mornai-4090",
+      "platform": "mornai",
+      "kind": "cloud",
+      "gpu": ["4090"]
+    },
+    {
+      "name": "matpool-4090",
+      "platform": "matpool",
+      "gpu": "4090"
+    },
+    {
+      "name": "gpugeek-a100",
+      "platform": "gpugeek",
+      "gpu": "A100",
+      "region": "西北"
+    }
+  ]
+}

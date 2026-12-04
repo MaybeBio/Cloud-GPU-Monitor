@@ -5,13 +5,36 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "cloudgpu"
 version = "0.1.0"
-description = "Unified read-only GPU availability monitor for Chinese cloud GPU platforms"
+description = "Unified GPU availability monitor and safe rental CLI for Chinese cloud GPU platforms"
+readme = "README.md"
 requires-python = ">=3.9"
 dependencies = []
+keywords = ["gpu", "cloud", "monitor", "autodl", "gpushare", "cli", "tui"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Operating System :: POSIX :: Linux",
+    "Operating System :: Microsoft :: Windows",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.9",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: System :: Monitoring",
+]
 
 [project.scripts]
 cloudgpu = "cloudgpu.cli:main"
 cloudgpu-desktop = "cloudgpu.desktop:main"
+
+[project.optional-dependencies]
+dev = ["build>=1.0", "twine>=5.0"]
+
+[project.urls]
+Homepage = "https://github.com/MaybeBio/Cloud-GPU-Monitor"
+Repository = "https://github.com/MaybeBio/Cloud-GPU-Monitor"
+Issues = "https://github.com/MaybeBio/Cloud-GPU-Monitor/issues"
 
 [tool.setuptools.packages.find]
 include = ["cloudgpu*"]
