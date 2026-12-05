@@ -65,6 +65,13 @@ def state():
     return DashboardState(snap, None, "a", "b", False)
 
 
+class MachineService(FakeService):
+    def autodl_machines(self, region, gpu_model, *, min_idle=0):
+        if not region or not gpu_model:
+            raise ValueError("region/gpu_model 不能为空")
+        return [offer()]
+
+
 class WebServerTests(unittest.TestCase):
     def serve(self, service):
         server = create_web_server(service, port=0)
@@ -112,7 +119,7 @@ class WebServerTests(unittest.TestCase):
             "interval-select", "stale-banner", "cards",
             "数据状态", "等待第一次刷新", "detail", "价格方案",
             "AutoDL 余额", "balance-banner", "归一化",
-            "detail-backdrop", "localTime",
+            "detail-backdrop", "localTime", "autodl-machines-button",
             "包日", "包周", "包月", "数据盘", "可扩容", "≤ ",
             "整机月价", "整机 GPU", "网卡", "渠道",
         ):
@@ -156,6 +163,23 @@ class WebServerTests(unittest.TestCase):
         )
         self.assertIsNone(hidden["autodl_balance"])
         self.assertEqual(hidden["autodl_expiry"], [])
+
+    def test_autodl_machines_api(self):
+        port = self.serve(MachineService(state()))
+        status, body = self.get(
+            port,
+            "/api/autodl/machines?region=%E8%A5%BF%E5%8C%97B%E5%8C%BA&gpu_model=RTX%204090",
+        )
+        self.assertEqual(status, 200)
+        payload = json.loads(body)
+        self.assertEqual(len(payload["machines"]), 1)
+        self.assertEqual(payload["machines"][0]["machine_id"], "m-1")
+
+    def test_autodl_machines_requires_params(self):
+        port = self.serve(MachineService(state()))
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            self.get(port, "/api/autodl/machines")
+        self.assertEqual(ctx.exception.code, 400)
 
     def test_404(self):
         port = self.serve(FakeService(state()))

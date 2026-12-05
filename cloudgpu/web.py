@@ -4,8 +4,14 @@ import json
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import parse_qs, urlparse
 
 from cloudgpu.dashboard import DashboardService, snapshot_payload
+from cloudgpu.errors import (
+    AdapterError,
+    AuthFailedError,
+    AuthRequiredError,
+)
 
 WEBUI_PATH = Path(__file__).with_name("webui.html")
 
@@ -17,7 +23,8 @@ def create_web_server(service, *, host="127.0.0.1", port=8787):
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
-            path = self.path.split("?", 1)[0]
+            parsed = urlparse(self.path)
+            path = parsed.path
             if path == "/api/snapshot":
                 payload = snapshot_payload(
                     service.state(),
@@ -29,6 +36,8 @@ def create_web_server(service, *, host="127.0.0.1", port=8787):
                 self._send(
                     body, "application/json; charset=utf-8"
                 )
+            elif path == "/api/autodl/machines":
+                self._autodl_machines(parsed)
             elif path in ("/", "/index.html"):
                 self._send(
                     html.encode("utf-8"),
@@ -37,8 +46,63 @@ def create_web_server(service, *, host="127.0.0.1", port=8787):
             else:
                 self.send_error(404)
 
-        def _send(self, body, content_type):
-            self.send_response(200)
+        def _autodl_machines(self, parsed):
+            query = parse_qs(parsed.query)
+            region = (query.get("region") or [""])[0]
+            gpu_model = (query.get("gpu_model") or [""])[0]
+            try:
+                min_idle = int(
+                    (query.get("min_idle") or ["0"])[0]
+                )
+            except ValueError:
+                self._json_error("min_idle 非法", 400)
+                return
+            try:
+                rows = service.autodl_machines(
+                    region, gpu_model, min_idle=min_idle
+                )
+            except (AuthRequiredError, AuthFailedError) as exc:
+                self._json_error(
+                    str(exc), 401, kind="auth"
+                )
+                return
+            except ValueError as exc:
+                self._json_error(str(exc), 400)
+                return
+            except AdapterError as exc:
+                self._json_error(
+                    "AutoDL 机器明细查询失败", 502
+                )
+                return
+            payload = {
+                "region": region,
+                "gpu_model": gpu_model,
+                "machines": [
+                    _offer_payload(row) for row in rows
+                ],
+            }
+            body = json.dumps(
+                payload, ensure_ascii=False
+            ).encode("utf-8")
+            self._send(
+                body, "application/json; charset=utf-8"
+            )
+
+        def _json_error(self, message, status, *, kind=None):
+            payload = {"error": message}
+            if kind:
+                payload["kind"] = kind
+            body = json.dumps(
+                payload, ensure_ascii=False
+            ).encode("utf-8")
+            self._send(
+                body,
+                "application/json; charset=utf-8",
+                status=status,
+            )
+
+        def _send(self, body, content_type, status=200):
+            self.send_response(status)
             self.send_header("Content-Type", content_type)
             self.send_header("Cache-Control", "no-store")
             self.send_header("Content-Length", str(len(body)))
@@ -49,6 +113,14 @@ def create_web_server(service, *, host="127.0.0.1", port=8787):
             pass
 
     return ThreadingHTTPServer((host, port), Handler)
+
+
+def _offer_payload(offer) -> dict:
+    data = offer.to_dict()
+    extra = dict(data.get("extra") or {})
+    extra.pop("raw", None)
+    data["extra"] = extra
+    return data
 
 
 def run_web(

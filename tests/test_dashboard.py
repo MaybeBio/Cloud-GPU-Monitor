@@ -521,3 +521,39 @@ class AutoDLBalanceDashboardTests(unittest.TestCase):
         state = service.state()
         self.assertIsNone(state.autodl_balance)
         self.assertEqual(state.autodl_expiry, ())
+
+
+class AutoDLMachineQueryTests(unittest.TestCase):
+    def test_queries_and_caches_machine_list(self):
+        class Adapter:
+            def __init__(self):
+                self.calls = 0
+
+            def list_machines(self, *, region, gpu_model, min_idle):
+                self.calls += 1
+                return [offer()]
+
+        adapter = Adapter()
+        config = SimpleNamespace(
+            interval=30,
+            platforms={"autodl": {"token_file": None}},
+        )
+        service = DashboardService(
+            config,
+            adapters={"autodl": adapter},
+            clock=lambda: datetime(2026, 12, 5, tzinfo=timezone.utc),
+        )
+        rows = service.autodl_machines("西北B区", "RTX 4090")
+        again = service.autodl_machines("西北B区", "RTX 4090")
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(len(again), 1)
+        self.assertEqual(adapter.calls, 1)
+
+    def test_rejects_empty_region_or_model(self):
+        service = DashboardService(
+            SimpleNamespace(interval=30, platforms={})
+        )
+        with self.assertRaises(ValueError):
+            service.autodl_machines("", "RTX 4090")
+        with self.assertRaises(ValueError):
+            service.autodl_machines("西北B区", "")

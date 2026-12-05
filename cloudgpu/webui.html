@@ -156,6 +156,27 @@
     padding: 16px 16px 24px;
     box-shadow: -18px 0 40px rgba(0, 0, 0, .35);
   }
+  .autodl-machines { margin: 12px 0; }
+  .autodl-machines button {
+    background: var(--accent-soft); color: var(--accent);
+    border: 1px solid var(--accent); border-radius: 7px;
+    padding: 7px 12px; font: inherit; cursor: pointer;
+  }
+  .autodl-machines button:disabled { opacity: .6; cursor: wait; }
+  .machine-list { display: grid; gap: 8px; margin-top: 10px; }
+  .machine-card {
+    border: 1px solid var(--line); border-radius: 8px;
+    background: var(--panel-2); padding: 9px 10px;
+    font-size: 12px; color: var(--muted);
+  }
+  .machine-card .machine-head {
+    display: flex; flex-wrap: wrap; gap: 8px;
+    align-items: baseline; color: var(--text);
+    margin-bottom: 4px;
+  }
+  .machine-card .machine-head b { font-size: 13px; }
+  .machine-card .machine-head .price { color: var(--accent); }
+  .machine-card a { color: var(--accent); }
   .detail-close {
     position: sticky; top: 0; float: right;
     background: var(--panel-2); color: var(--text);
@@ -351,6 +372,58 @@ function targetBad(o) {
     status.stale || Number(status.error_count || 0) > 0
   ));
 }
+function machineCardHtml(m) {
+  const e = m.extra || {};
+  const parts = [];
+  if (e.cpu_name) parts.push(`CPU ${e.cpu_name}`);
+  if (e.cpu_per_gpu != null) parts.push(`每卡 CPU ${e.cpu_per_gpu} 核`);
+  if (e.mem_per_gpu != null) parts.push(`每卡内存 ${gb(e.mem_per_gpu)}`);
+  if (e.max_instance_disk_size != null) parts.push(`数据盘 ${gb(e.max_instance_disk_size)}`);
+  if (e.max_data_disk_expand_size != null) parts.push(`可扩容 ${gb(e.max_data_disk_expand_size)}`);
+  if (e.driver_version) parts.push(`驱动 ${e.driver_version}`);
+  if (e.highest_cuda_version) parts.push(`CUDA ≤ ${e.highest_cuda_version}`);
+  if (e.rent_deadline) parts.push(`可租至 ${localTime(e.rent_deadline)}`);
+  return `<div class="machine-card">
+    <div class="machine-head">
+      <b>${esc(e.machine_alias || m.machine_id || "机器")}</b>
+      <span>${esc(freeText(m))}</span>
+      <span class="price">${esc(price(planPrice(m, "hour")))}/时</span>
+    </div>
+    <div>${esc(parts.join(" · ") || "暂无更多规格")}</div>
+    ${m.url ? `<a href="${esc(m.url)}" target="_blank" rel="noopener">打开租用页</a>` : ""}
+  </div>`;
+}
+async function loadAutodlMachines(button) {
+  const result = document.getElementById("autodl-machines-result");
+  if (!result) return;
+  button.disabled = true;
+  button.textContent = "查询中…";
+  const params = new URLSearchParams({
+    region: button.dataset.region,
+    gpu_model: button.dataset.gpu,
+    min_idle: "0"
+  });
+  try {
+    const response = await fetch(
+      "/api/autodl/machines?" + params.toString(),
+      {cache: "no-store"}
+    );
+    const data = await response.json();
+    if (!response.ok) {
+      throw new Error(data.error || "查询失败");
+    }
+    const machines = data.machines || [];
+    result.innerHTML = machines.length
+      ? machines.map(machineCardHtml).join("")
+      : '<div class="muted">当前没有符合条件的机器</div>';
+  } catch (err) {
+    result.innerHTML =
+      `<div class="refresh-error">${esc(err.message)}</div>`;
+  } finally {
+    button.disabled = false;
+    button.textContent = "重新查询机器明细";
+  }
+}
 function detailHtml(o) {
   const extra = o.extra || {};
   const pairs = [
@@ -435,9 +508,19 @@ function detailHtml(o) {
     if (p.member != null && Math.abs(p.member - p.price) > 0.005) extraText += ` 会员 ¥${Number(p.member).toFixed(2)}`;
     return `<span class="plan"><b>${esc(unit)}</b> ${price(p.price)}${esc(extraText)}</span>`;
   }).join("");
+  const autodlMachines = o.platform === "autodl" &&
+    o.service_kind === "region"
+    ? `<div class="autodl-machines">
+         <button type="button" id="autodl-machines-button"
+           data-region="${esc(o.region || "")}"
+           data-gpu="${esc(o.gpu_model)}">查询机器明细</button>
+         <div id="autodl-machines-result" class="machine-list"></div>
+       </div>`
+    : "";
   return `
     <button type="button" class="detail-close" id="detail-close">关闭</button>
     <h2>${esc(o.gpu_model)} · ${esc(o.target)}</h2>
+    ${autodlMachines}
     ${plans ? `<h3>价格方案</h3><div class="plans">${plans}</div>` : ""}
     <div class="detail-grid">${pairs.map(([k, v]) =>
       `<div>${esc(k)}: <b>${esc(v)}</b></div>`).join("")}</div>
@@ -806,7 +889,12 @@ document.getElementById("offers-body").addEventListener("click", event => {
   render(latest);
 });
 document.getElementById("detail").addEventListener("click", event => {
-  if (event.target.closest("#detail-close")) closeDetail();
+  if (event.target.closest("#detail-close")) {
+    closeDetail();
+    return;
+  }
+  const button = event.target.closest("#autodl-machines-button");
+  if (button) loadAutodlMachines(button);
 });
 document.getElementById("detail-backdrop").addEventListener("click", closeDetail);
 document.addEventListener("keydown", event => {

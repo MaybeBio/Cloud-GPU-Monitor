@@ -51,6 +51,9 @@ class DashboardService:
         self._autodl_cache = (None, (), None)
         self._autodl_cache_at = None
         self._autodl_worker = None
+        self._machine_lock = threading.Lock()
+        self._machine_cache = {}
+        self._machine_cache_at = {}
         self._thread = None
 
     def refresh(self):
@@ -134,6 +137,49 @@ class DashboardService:
             return snapshot
         finally:
             self._refresh_lock.release()
+
+    def autodl_machines(
+        self, region, gpu_model, *, min_idle: int = 0
+    ):
+        """按需查询 AutoDL 某地区某型号的机器明细。"""
+        if not isinstance(region, str) or not region:
+            raise ValueError("region 不能为空")
+        if not isinstance(gpu_model, str) or not gpu_model:
+            raise ValueError("gpu_model 不能为空")
+        if (
+            isinstance(min_idle, bool)
+            or not isinstance(min_idle, int)
+            or min_idle < 0
+        ):
+            raise ValueError("min_idle 必须是非负整数")
+        now = self._clock()
+        key = (region, gpu_model, min_idle)
+        with self._machine_lock:
+            cached_at = self._machine_cache_at.get(key)
+            if (
+                cached_at is not None
+                and (now - cached_at).total_seconds() < 30
+            ):
+                return self._machine_cache[key]
+        settings = (
+            getattr(self.config, "platforms", {}) or {}
+        ).get("autodl") or {}
+        adapter = (self.adapters or {}).get("autodl")
+        if adapter is None:
+            from cloudgpu.adapters.autodl import AutoDLAdapter
+            adapter = AutoDLAdapter(
+                token_file=settings.get("token_file"),
+                env=self.env,
+            )
+        rows = adapter.list_machines(
+            region=region,
+            gpu_model=gpu_model,
+            min_idle=min_idle,
+        )
+        with self._machine_lock:
+            self._machine_cache[key] = rows
+            self._machine_cache_at[key] = now
+        return rows
 
     def _start_autodl_refresh(self, now) -> None:
         settings = (
