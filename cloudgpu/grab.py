@@ -391,6 +391,16 @@ def _execute_loop(
         )
         return 4
 
+    # success 是终态：已经创建过订单，绝不重复下单；
+    # 保持原记录不变，也不重置为 waiting。
+    # 当前设计没有 stopped 阶段，无需额外处理。
+    if existing is not None and existing.phase == "success":
+        print(
+            "抢卡已完成，不重复提交；如需重新抢卡请先清理状态",
+            file=sys.stderr,
+        )
+        return 0
+
     cycles = 0
     while max_cycles is None or cycles < max_cycles:
         cycles += 1
