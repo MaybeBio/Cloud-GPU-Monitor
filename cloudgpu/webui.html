@@ -193,6 +193,7 @@
   }
   .detail-grid div { color: var(--muted); overflow-wrap: anywhere; }
   .detail-grid b { color: var(--text); font-weight: 600; }
+  a { color: var(--accent); }
   .plans { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0; }
   .plan {
     border: 1px solid var(--line);
@@ -524,7 +525,7 @@ function detailHtml(o) {
     ${plans ? `<h3>价格方案</h3><div class="plans">${plans}</div>` : ""}
     <div class="detail-grid">${pairs.map(([k, v]) =>
       `<div>${esc(k)}: <b>${esc(v)}</b></div>`).join("")}</div>
-    ${o.url ? `<div class="detail-grid"><div>链接: <b>${esc(o.url)}</b></div></div>` : ""}
+    ${o.url ? `<div class="detail-grid"><div>链接: <a href="${esc(o.url)}" target="_blank" rel="noopener noreferrer">${esc(o.url)}</a></div></div>` : ""}
   `;
 }
 function freeText(offer) {
