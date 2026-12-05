@@ -105,8 +105,8 @@ class WebServerTests(unittest.TestCase):
         self.assertIn("offers-body", text)
         self.assertIn("cloudgpu 空闲监控", text)
         for element in (
-            "platform-filter", "model-filter", "region-filter",
-            "platform-toggle", "model-toggle", "region-toggle",
+            "platform-filter", "model-filter",
+            "platform-toggle", "model-toggle",
             "target-filter", "search-input",
             "min-free", "max-price", "sort-select",
             "interval-select", "stale-banner", "cards",

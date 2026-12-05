@@ -235,11 +235,6 @@
       <button type="button" class="multi-toggle" id="model-toggle">全部型号</button>
       <div class="multi-menu" id="model-filter" hidden></div>
     </div>
-    <div class="field multi">
-      <label>地区</label>
-      <button type="button" class="multi-toggle" id="region-toggle">全部地区</button>
-      <div class="multi-menu" id="region-filter" hidden></div>
-    </div>
     <div class="field"><label for="target-filter">Target</label>
       <select id="target-filter"><option value="">全部</option></select>
     </div>
@@ -431,7 +426,6 @@ function save() {
   prefs = {
     platform: selectedValues("platform-filter"),
     model: selectedValues("model-filter"),
-    region: selectedValues("region-filter"),
     target: document.getElementById("target-filter").value,
     search: document.getElementById("search-input").value,
     minFree: document.getElementById("min-free").value,
@@ -447,7 +441,6 @@ function restore() {
   prefs = store();
   prefs.platform = prefsList(prefs.platform);
   prefs.model = prefsList(prefs.model);
-  prefs.region = prefsList(prefs.region);
   const fields = {
     search: "search-input", minFree: "min-free",
     maxPrice: "max-price", sort: "sort-select",
@@ -460,6 +453,31 @@ function restore() {
       document.getElementById(id).value = prefs[key];
     }
   });
+}
+function modelFamily(o) {
+  const raw = `${o.gpu_model || ""} ${o.display_name || ""}`.toUpperCase();
+  const mem = o.gpu_memory_gb;
+  let model = null;
+  const patterns = [
+    [/4090\s*D|4090D/, "RTX 4090D"],
+    [/4090/, "RTX 4090"],
+    [/5090\s*D|5090D/, "RTX 5090D"],
+    [/5090/, "RTX 5090"],
+    [/3090\s*TI|3090TI/, "RTX 3090Ti"],
+    [/3090/, "RTX 3090"],
+    [/4080\s*S|4080S|4080\s*SUPER/, "RTX 4080S"],
+    [/A6000/, "RTX A6000"],
+    [/A5000/, "RTX A5000"],
+    [/A4000/, "RTX A4000"],
+    [/A100/, "A100"],
+    [/A800/, "A800"],
+    [/A40/, "A40"],
+  ];
+  for (const [pattern, name] of patterns) {
+    if (pattern.test(raw)) { model = name; break; }
+  }
+  if (!model) return (o.gpu_model || "未知").trim();
+  return mem == null ? model : `${model} ${mem}G`;
 }
 function prefsList(value) {
   if (Array.isArray(value)) return value.map(String);
@@ -509,7 +527,6 @@ function statusInfo(data) {
 function filtered(offers) {
   const platforms = selectedValues("platform-filter");
   const models = selectedValues("model-filter");
-  const regions = selectedValues("region-filter");
   const target = document.getElementById("target-filter").value;
   const search = document.getElementById("search-input").value.trim().toLowerCase();
   const minFree = Number(document.getElementById("min-free").value || 0);
@@ -517,8 +534,7 @@ function filtered(offers) {
   const maxPrice = maxPriceRaw === "" ? null : Number(maxPriceRaw);
   let rows = offers.filter(o =>
     (!platforms.length || platforms.includes(o.platform)) &&
-    (!models.length || models.includes(o.gpu_model)) &&
-    (!regions.length || regions.includes(o.region || "未标注")) &&
+    (!models.length || models.includes(modelFamily(o))) &&
     (!target || o.target === target) &&
     (!search || `${o.gpu_model} ${o.display_name || ""} ${o.region || ""}`.toLowerCase().includes(search)) &&
     (o.free >= minFree) &&
@@ -563,17 +579,13 @@ function render(data) {
     [...new Set(offers.map(o => o.platform))].sort(),
     prefs.platform, "平台");
   buildMulti("model-filter",
-    [...new Set(offers.map(o => o.gpu_model))].sort(),
+    [...new Set(offers.map(modelFamily))].sort(),
     prefs.model, "型号");
-  buildMulti("region-filter",
-    [...new Set(offers.map(o => o.region || "未标注"))].sort(),
-    prefs.region, "地区");
   options("target-filter",
     [...new Set(offers.map(o => o.target))].sort(),
     selectedTarget);
   prefs.platform = selectedValues("platform-filter");
   prefs.model = selectedValues("model-filter");
-  prefs.region = selectedValues("region-filter");
   prefs.target = document.getElementById("target-filter").value;
 
   const status = statusInfo(data);
@@ -637,17 +649,18 @@ function render(data) {
   document.getElementById("updated").textContent =
     data.checked_at ? `检查时间 ${data.checked_at}` : "尚无成功快照";
 
-  const statuses = data.target_statuses || [];
+  const statuses = (data.target_statuses || []).filter(
+    s => s.stale || Number(s.error_count || 0) > 0
+  );
   const healthBox = document.getElementById("target-health");
   healthBox.innerHTML = statuses.length
-    ? "<h2>Target 状态</h2><ul>" + statuses.map(s => {
-        const bad = s.stale || Number(s.error_count || 0) > 0;
+    ? "<h2>异常 Target</h2><ul>" + statuses.map(s => {
         const parts = [
           `最后成功 ${s.last_success_at || "-"}`,
           `错误次数 ${s.error_count == null ? 0 : s.error_count}`
         ];
         if (s.last_error) parts.push(`最近错误 ${s.last_error}`);
-        return `<li class="${bad ? "bad" : "good"}">` +
+        return `<li class="bad">` +
           `${esc(s.target)} (${esc(s.platform)}): ${esc(parts.join(" / "))}</li>`;
       }).join("") + "</ul>"
     : "";
@@ -723,9 +736,9 @@ async function load() {
 }
 ["target-filter", "search-input", "min-free", "max-price", "sort-select"]
   .forEach(id => document.getElementById(id).addEventListener("input", apply));
-["platform-filter", "model-filter", "region-filter"]
+["platform-filter", "model-filter"]
   .forEach(id => document.getElementById(id).addEventListener("change", apply));
-["platform-toggle", "model-toggle", "region-toggle"].forEach(id => {
+["platform-toggle", "model-toggle"].forEach(id => {
   document.getElementById(id).addEventListener("click", event => {
     event.stopPropagation();
     const menu = document.getElementById(id.replace("-toggle", "-filter"));
