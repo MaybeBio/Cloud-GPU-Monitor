@@ -626,9 +626,12 @@ def build_parser() -> argparse.ArgumentParser:
     tui.add_argument(
         "--sort",
         choices=(
-            "price-asc", "price-desc", "free-desc", "target"
+            "price-asc", "price-desc",
+            "hour-asc", "hour-desc", "day-asc", "day-desc",
+            "week-asc", "week-desc", "month-asc", "month-desc",
+            "free-desc", "target",
         ),
-        default="price-asc",
+        default="hour-asc",
     )
 
     web = subparsers.add_parser(

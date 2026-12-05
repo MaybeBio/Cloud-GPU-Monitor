@@ -652,6 +652,21 @@ class AutoDLAdapter:
             extra={
                 "machine_alias": item.get("machine_alias"),
                 "machine_name": item.get("machine_name"),
+                "description": item.get("description"),
+                "gpu_used": item.get("gpu_used"),
+                "gpu_order_num": item.get("gpu_order_num"),
+                "binding_instance_num": item.get(
+                    "binding_instance_num"
+                ),
+                "max_instance_num": item.get("max_instance_num"),
+                "health_status": item.get("health_status"),
+                "heart_status": item.get("heart_status"),
+                "machine_source": item.get("machine_source"),
+                "created_at": item.get("created_at"),
+                "update_at": item.get("update_at"),
+                "enable_container_pro": item.get(
+                    "enable_container_pro"
+                ),
                 "machine_tags": item.get("machine_tag_info"),
                 "rent_deadline": item.get("rent_deadline"),
                 "machine_sku_info": item.get("machine_sku_info"),

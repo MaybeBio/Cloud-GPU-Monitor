@@ -12,9 +12,13 @@ from cloudgpu.dashboard import (
     snapshot_rows,
 )
 
-SORTS = ("price-asc", "price-desc", "free-desc", "target")
-TWO_PANE_MIN_WIDTH = 118
-LEFT_PANE_WIDTH = 90
+SORTS = (
+    "hour-asc", "hour-desc", "day-asc", "day-desc",
+    "week-asc", "week-desc", "month-asc", "month-desc",
+    "free-desc", "target",
+)
+TWO_PANE_MIN_WIDTH = 140
+LEFT_PANE_WIDTH = 110
 HEADER_HEIGHT = 4
 TABLE_HEADER_HEIGHT = 2
 FOOTER_HEIGHT = 1
@@ -27,7 +31,7 @@ class TuiView:
     search: str = ""
     min_free: int = 0
     max_price: object = None
-    sort: str = "price-asc"
+    sort: str = "hour-asc"
     scroll: int = 0
     selected: int = 0
     help: bool = False
@@ -108,47 +112,60 @@ def filter_rows(rows, view: TuiView) -> list:
     return result
 
 
+def plan_price(row, unit: str):
+    plans = (row.get("extra") or {}).get("price_plans") or []
+    for plan in plans:
+        if plan.get("unit") == unit:
+            return plan.get("price")
+    if unit == "hour":
+        return row.get("price_per_hour")
+    return None
+
+
 def sort_rows(rows, key: str) -> list:
     result = list(rows)
+    aliases = {
+        "price-asc": "hour-asc",
+        "price-desc": "hour-desc",
+    }
+    key = aliases.get(key, key)
+    if key in ("free-desc", "target"):
+        if key == "free-desc":
+            result.sort(
+                key=lambda row: (
+                    -row["free"],
+                    row["target"],
+                    row["gpu_model"],
+                )
+            )
+        else:
+            result.sort(
+                key=lambda row: (
+                    row["target"],
+                    row["platform"],
+                    row["gpu_model"],
+                )
+            )
+        return result
+    unit, _, direction = key.partition("-")
+    if unit not in ("hour", "day", "week", "month"):
+        unit, direction = "hour", "asc"
 
-    def price_asc(row):
-        value = row["price_per_hour"]
+    def price_key(row):
+        value = plan_price(row, unit)
+        ordered = (
+            value if value is not None else 0
+        )
+        if direction == "desc":
+            ordered = -ordered
         return (
             value is None,
-            value if value is not None else 0,
+            ordered,
             row["target"],
             row["gpu_model"],
         )
 
-    def price_desc(row):
-        value = row["price_per_hour"]
-        return (
-            value is None,
-            -(value if value is not None else 0),
-            row["target"],
-            row["gpu_model"],
-        )
-
-    if key == "price-desc":
-        result.sort(key=price_desc)
-    elif key == "free-desc":
-        result.sort(
-            key=lambda row: (
-                -row["free"],
-                row["target"],
-                row["gpu_model"],
-            )
-        )
-    elif key == "target":
-        result.sort(
-            key=lambda row: (
-                row["target"],
-                row["platform"],
-                row["gpu_model"],
-            )
-        )
-    else:
-        result.sort(key=price_asc)
+    result.sort(key=price_key)
     return result
 
 
@@ -395,15 +412,18 @@ def _table_header(width: int) -> str:
         f"{pad_cells('TARGET', 14)} "
         f"{pad_cells('PLATFORM', 10)} "
         f"{pad_cells('GPU', gpu_width)} "
-        f"{pad_cells('REGION', 12)} "
+        f"{pad_cells('REGION', 10)} "
         f"{pad_cells('FREE', 7, 'right')} "
-        f"{pad_cells('PRICE', 8, 'right')} "
-        f"{pad_cells('VRAM', 6, 'right')}"
+        f"{pad_cells('HOUR', 8, 'right')} "
+        f"{pad_cells('DAY', 8, 'right')} "
+        f"{pad_cells('WEEK', 8, 'right')} "
+        f"{pad_cells('MONTH', 8, 'right')} "
+        f"{pad_cells('VRAM', 5, 'right')}"
     )
 
 
 def _gpu_width(width: int) -> int:
-    return max(10, width - 66)
+    return max(10, width - 90)
 
 
 def _row_line(row, width: int, *, selected: bool) -> str:
@@ -418,10 +438,13 @@ def _row_line(row, width: int, *, selected: bool) -> str:
         + f"{pad_cells(row['target'], 14)} "
         f"{pad_cells(row['platform'], 10)} "
         f"{pad_cells(row['gpu_model'], _gpu_width(width))} "
-        f"{pad_cells(row['region'] or '-', 12)} "
+        f"{pad_cells(row['region'] or '-', 10)} "
         f"{pad_cells(format_free(row['free'], row['total']), 7, 'right')} "
-        f"{pad_cells(format_price(row['price_per_hour']), 8, 'right')} "
-        f"{pad_cells(vram, 6, 'right')}"
+        f"{pad_cells(format_price(plan_price(row, 'hour')), 8, 'right')} "
+        f"{pad_cells(format_price(plan_price(row, 'day')), 8, 'right')} "
+        f"{pad_cells(format_price(plan_price(row, 'week')), 8, 'right')} "
+        f"{pad_cells(format_price(plan_price(row, 'month')), 8, 'right')} "
+        f"{pad_cells(vram, 5, 'right')}"
     )
 
 
@@ -553,6 +576,63 @@ def _detail_lines(row, width: int) -> list:
                 str(extra["floating_point_hash_rate"]),
             )
         )
+    for key, label in (
+        ("gpu_used", "已用卡"),
+        ("gpu_order_num", "已订卡"),
+        ("binding_instance_num", "绑定实例"),
+        ("max_instance_num", "实例上限"),
+        ("health_status", "健康状态"),
+        ("machine_source", "机器来源"),
+        ("created_at", "创建时间"),
+        ("update_at", "更新时间"),
+    ):
+        if extra.get(key) is not None:
+            pairs.append((label, str(extra[key])))
+    if extra.get("on_line") is not None:
+        pairs.append(
+            ("在线状态", str(extra["on_line"]))
+        )
+    expand = extra.get("disk_expand_price")
+    if isinstance(expand, dict):
+        parts = []
+        for key, label in (
+            ("daily_price", "日"),
+            ("weekly_price", "周"),
+            ("monthly_price", "月"),
+        ):
+            if expand.get(key) is not None:
+                parts.append(
+                    f"{label} ¥{expand[key] / 1000:.2f}"
+                )
+        if parts:
+            pairs.append(("扩容存储", " / ".join(parts)))
+    base = extra.get("machine_base_info")
+    if isinstance(base, dict):
+        if base.get("docker_version"):
+            pairs.append(
+                ("Docker", str(base["docker_version"]))
+            )
+        if base.get("kernel_version"):
+            pairs.append(
+                ("内核", str(base["kernel_version"]))
+            )
+        if base.get("nvidia_docker") is not None:
+            pairs.append(
+                ("NVIDIA Docker", str(base["nvidia_docker"]))
+            )
+        if base.get("machine_feature"):
+            pairs.append(
+                ("机器特性", str(base["machine_feature"]))
+            )
+        if base.get("container_mem_cache_optimized") is not None:
+            pairs.append(
+                (
+                    "缓存优化",
+                    "是"
+                    if base["container_mem_cache_optimized"]
+                    else "否",
+                )
+            )
     if extra.get("tflops") is not None:
         pairs.append(("TFLOPS", str(extra["tflops"])))
     if extra.get("vm_type"):
@@ -673,7 +753,8 @@ def _help_lines() -> list:
         "  q 退出                 r 立即刷新        p 暂停/恢复",
         "  ↑/↓ 选择               PgUp/PgDn 翻页     Home/End 顶部/底部",
         "  g/G 顶部/底部          Enter/o 打开链接",
-        "  s 切换排序             / 搜索型号/地区",
+        "  s 切换排序             1 按量 2 包日 3 包周 4 包月",
+        "  / 搜索型号/地区",
         "  f 平台筛选             t target 筛选      c 清空筛选",
         "  ? 关闭帮助",
     ]
@@ -833,6 +914,15 @@ def _loop(stdscr, service, label, view) -> None:
                 if view.sort in SORTS else 0
             )
             view.sort = SORTS[(index + 1) % len(SORTS)]
+            view.selected = 0
+            view.scroll = 0
+        elif key in (ord("1"), ord("2"), ord("3"), ord("4")):
+            view.sort = {
+                ord("1"): "hour-asc",
+                ord("2"): "day-asc",
+                ord("3"): "week-asc",
+                ord("4"): "month-asc",
+            }[key]
             view.selected = 0
             view.scroll = 0
         elif key in (ord("c"), ord("C")):

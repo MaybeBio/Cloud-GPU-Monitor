@@ -233,3 +233,12 @@ config.example.json  示例配置
 ```
 
 平台接口来自各平台网页使用的接口，改版后可能失效。库存是查询时的快照，不保证租用瞬间仍有货。
+
+
+# 示例展示
+
+![alt text](image.png)
+
+对照
+
+![alt text](image-1.png)

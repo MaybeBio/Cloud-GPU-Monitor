@@ -272,6 +272,46 @@ class ViewTests(unittest.TestCase):
             [r["target"] for r in target], ["a", "b", "c"]
         )
 
+    def test_sort_by_day_and_month(self):
+        from cloudgpu.dashboard import snapshot_rows
+        from cloudgpu.models import GpuOffer
+        from cloudgpu.snapshot import Snapshot, SnapshotItem
+        from dataclasses import replace
+
+        def make(day, month):
+            offer = replace(
+                make_offer(),
+                extra={
+                    "price_plans": [
+                        {"unit": "hour", "price": 2.0},
+                        {"unit": "day", "price": day},
+                        {"unit": "month", "price": month},
+                    ]
+                },
+            )
+            return SnapshotItem("a", offer)
+
+        snap = Snapshot(
+            (make(50, 1200), make(30, 900)),
+            (),
+            "t",
+            1,
+            1,
+        )
+        rows = snapshot_rows(snap)
+        from cloudgpu.tui import sort_rows
+
+        self.assertEqual(
+            [r["extra"]["price_plans"][1]["price"]
+             for r in sort_rows(rows, "day-asc")],
+            [30, 50],
+        )
+        self.assertEqual(
+            [r["extra"]["price_plans"][2]["price"]
+             for r in sort_rows(rows, "month-desc")],
+            [1200, 900],
+        )
+
     def test_target_filter(self):
         from cloudgpu.tui import filter_rows
 
@@ -344,7 +384,7 @@ class ViewTests(unittest.TestCase):
         )
         lines = render_screen(
             DashboardState(snap, None, "a", "b", False),
-            width=130,
+            width=150,
             height=24,
             config_path="x",
         )
@@ -374,6 +414,14 @@ class ViewTests(unittest.TestCase):
         move_selection(rows, view, 100, 5)
         self.assertEqual(view.selected, 9)
         self.assertEqual(view.scroll, 5)
+
+    def test_price_columns_in_header(self):
+        lines = render_tui(
+            state(), width=120, height=20, config_path="x"
+        )
+        header = "\n".join(lines)
+        for column in ("HOUR", "DAY", "WEEK", "MONTH"):
+            self.assertIn(column, header)
 
     def test_help_overlay(self):
         lines = render_tui(
