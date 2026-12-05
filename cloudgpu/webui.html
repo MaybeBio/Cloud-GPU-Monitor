@@ -120,6 +120,34 @@
   td.gpu { font-weight: 600; }
   td.price { color: var(--accent); }
   .empty { padding: 28px 12px; text-align: center; color: var(--muted); }
+  tr.selected td { background: #1d334a; }
+  tr[data-index] { cursor: pointer; }
+  .detail-panel {
+    margin-top: 14px;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    background: var(--panel);
+    padding: 12px 14px;
+  }
+  .detail-panel h2 { margin: 0 0 8px; font-size: 15px; }
+  .detail-panel h3 { margin: 8px 0 4px; font-size: 13px; color: var(--muted); }
+  .detail-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+    gap: 6px 18px;
+  }
+  .detail-grid div { color: var(--muted); overflow-wrap: anywhere; }
+  .detail-grid b { color: var(--text); font-weight: 600; }
+  .plans { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0; }
+  .plan {
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    padding: 6px 9px;
+    background: var(--panel-2);
+    font-variant-numeric: tabular-nums;
+  }
+  .plan b { color: var(--accent); }
+  .plan small { color: var(--muted); margin-left: 4px; }
   .errors { margin-top: 16px; }
   .errors h2 { font-size: 13px; color: var(--muted); margin: 0 0 8px; }
   .errors ul { margin: 0; padding: 0; list-style: none; }
@@ -202,12 +230,15 @@
       </tbody>
     </table>
   </div>
+  <div class="detail-panel" id="detail" hidden></div>
   <div class="errors" id="errors"></div>
   <div id="refresh-error"></div>
 </main>
 <script>
 const STORAGE_KEY = "cloudgpu.web.filters";
 let latest = null;
+let latestRows = [];
+let selectedKey = null;
 let timer = null;
 let prefs = {};
 
@@ -220,6 +251,58 @@ function esc(value) {
 function price(value) {
   return value === null || value === undefined
     ? "-" : "¥" + Number(value).toFixed(2);
+}
+function rowKey(o) {
+  return [o.platform, o.target, o.gpu_model, o.region,
+    o.machine_id].join("|");
+}
+function gb(value) {
+  const number = Number(value);
+  return Number.isFinite(number) ? number.toFixed(0) + "G" : "-";
+}
+function detailHtml(o) {
+  const extra = o.extra || {};
+  const pairs = [
+    ["Target", o.target],
+    ["平台", o.platform],
+    ["类型", o.service_kind || "-"],
+    ["型号", o.gpu_model],
+    ["地区", o.region || "-"],
+    ["空闲/总量", freeText(o)],
+    ["显存", o.gpu_memory_gb == null ? "-" : o.gpu_memory_gb + "G"],
+    ["机器/规格", o.machine_id || "-"]
+  ];
+  if (extra.machine_alias) pairs.push(["机器别名", extra.machine_alias]);
+  if (extra.rent_deadline) pairs.push(["可租至", extra.rent_deadline]);
+  if (extra.cpu_name) pairs.push(["CPU", extra.cpu_name]);
+  if (extra.cpu_per_gpu != null) pairs.push(["每卡 CPU", extra.cpu_per_gpu + " 核"]);
+  if (extra.cpu_core_num != null) pairs.push(["CPU 核数", extra.cpu_core_num + " 核"]);
+  if (extra.cpu_cores != null) pairs.push(["CPU 核数", extra.cpu_cores + " 核"]);
+  if (extra.mem_per_gpu != null) pairs.push(["每卡内存", gb(extra.mem_per_gpu / 1024 ** 2)]);
+  if (extra.ram_per_gpu_gb != null) pairs.push(["每卡内存", extra.ram_per_gpu_gb + "G"]);
+  if (extra.memory_gb != null) pairs.push(["内存", extra.memory_gb + "G"]);
+  if (extra.max_instance_disk_size != null) pairs.push(["系统盘", gb(extra.max_instance_disk_size)]);
+  if (extra.max_data_disk_expand_size != null) pairs.push(["可扩数据盘", gb(extra.max_data_disk_expand_size)]);
+  if (extra.disk_gb != null) pairs.push(["磁盘", extra.disk_gb + "G"]);
+  if (extra.driver_version || extra.driver) pairs.push(["驱动", extra.driver_version || extra.driver]);
+  if (extra.highest_cuda_version || extra.max_cuda) pairs.push(["CUDA", extra.highest_cuda_version || extra.max_cuda]);
+  if (extra.gpu_toolkit_version) pairs.push(["CUDA", extra.gpu_toolkit_version]);
+  if (extra.floating_point_hash_rate) pairs.push(["算力", extra.floating_point_hash_rate]);
+  if (o.description) pairs.push(["说明", o.description]);
+  const plans = (extra.price_plans || []).map(p => {
+    const unit = {hour: "按量/时", day: "包日", week: "包周", month: "包月", year: "包年"}[p.unit] || p.unit;
+    let extraText = "";
+    if (p.original != null && Math.abs(p.original - p.price) > 0.005) extraText += ` 原价 ¥${Number(p.original).toFixed(2)}`;
+    if (p.member != null && Math.abs(p.member - p.price) > 0.005) extraText += ` 会员 ¥${Number(p.member).toFixed(2)}`;
+    return `<span class="plan"><b>${esc(unit)}</b> ${price(p.price)}${esc(extraText)}</span>`;
+  }).join("");
+  return `
+    <h2>${esc(o.gpu_model)} · ${esc(o.target)}</h2>
+    ${plans ? `<h3>价格方案</h3><div class="plans">${plans}</div>` : ""}
+    <div class="detail-grid">${pairs.map(([k, v]) =>
+      `<div>${esc(k)}: <b>${esc(v)}</b></div>`).join("")}</div>
+    ${o.url ? `<div class="detail-grid"><div>链接: <b>${esc(o.url)}</b></div></div>` : ""}
+  `;
 }
 function freeText(offer) {
   const total = offer.total === null || offer.total === undefined
@@ -329,6 +412,7 @@ function render(data) {
 
   const status = statusInfo(data);
   const rows = filtered(offers);
+  latestRows = rows;
   const freeSum = rows.reduce((sum, o) => sum + (o.free || 0), 0);
   const prices = rows.map(o => o.price_per_hour)
     .filter(v => v !== null && v !== undefined);
@@ -360,6 +444,9 @@ function render(data) {
     data.checked_at ? `检查时间 ${data.checked_at}` : "尚无成功快照";
 
   const body = document.getElementById("offers-body");
+  const selectedIndex = selectedKey
+    ? rows.findIndex(o => rowKey(o) === selectedKey)
+    : -1;
   if (!rows.length) {
     const message = data.checked_at
       ? "没有符合条件的空闲资源"
@@ -367,8 +454,8 @@ function render(data) {
     body.innerHTML =
       `<tr><td colspan="8" class="empty">${message}</td></tr>`;
   } else {
-    body.innerHTML = rows.map(o => `
-      <tr>
+    body.innerHTML = rows.map((o, index) => `
+      <tr data-index="${index}" class="${index === selectedIndex ? "selected" : ""}">
         <td>${esc(o.target)}</td>
         <td>${esc(o.platform)}</td>
         <td class="gpu">${esc(o.gpu_model)}</td>
@@ -378,6 +465,14 @@ function render(data) {
         <td class="num">${o.gpu_memory_gb == null ? "-" : esc(o.gpu_memory_gb) + "G"}</td>
         <td>${esc(o.machine_id || o.service_kind || "-")}</td>
       </tr>`).join("");
+  }
+  const detail = document.getElementById("detail");
+  if (selectedIndex >= 0) {
+    detail.hidden = false;
+    detail.innerHTML = detailHtml(rows[selectedIndex]);
+  } else {
+    detail.hidden = true;
+    detail.innerHTML = "";
   }
 
   const errorsBox = document.getElementById("errors");
@@ -416,6 +511,14 @@ async function load() {
 }
 ["platform-filter", "target-filter", "search-input", "min-free", "max-price", "sort-select"]
   .forEach(id => document.getElementById(id).addEventListener("input", apply));
+document.getElementById("offers-body").addEventListener("click", event => {
+  const row = event.target.closest("tr[data-index]");
+  if (!row) return;
+  const index = Number(row.dataset.index);
+  if (index < 0 || index >= latestRows.length) return;
+  selectedKey = rowKey(latestRows[index]);
+  render(latest);
+});
 document.getElementById("interval-select").addEventListener("change", () => {
   save();
   schedule();

@@ -1,4 +1,5 @@
 import base64
+import copy
 import json
 import tempfile
 import unittest
@@ -1165,3 +1166,58 @@ class CreateOrderTests(unittest.TestCase):
                 instance_name="cloudgpu-1",
                 price_info={"origin_price": 4200},
             )
+
+
+class PricePlanTests(unittest.TestCase):
+    def test_machine_price_plans(self):
+        fixture = json.loads(
+            (FIXTURES / "autodl_machines.json").read_text(
+                encoding="utf-8"
+            )
+        )
+        item = copy.deepcopy(fixture["data"]["list"][0])
+        item["machine_sku_info"] = [
+            {
+                "type": "payg",
+                "current_price": 2190,
+                "level_config": [
+                    {"level_name": "normal_user", "discounted_price": 2190},
+                    {"level_name": "member_user", "discounted_price": 2080},
+                ],
+            },
+            {
+                "type": "daily",
+                "current_price": 49000,
+                "level_config": [
+                    {"level_name": "normal_user", "discounted_price": 49000},
+                    {"level_name": "member_user", "discounted_price": 46550},
+                ],
+            },
+            {
+                "type": "monthly",
+                "current_price": 1196000,
+                "level_config": [
+                    {"level_name": "normal_user", "discounted_price": 1196000},
+                    {"level_name": "member_user", "discounted_price": 1136200},
+                ],
+            },
+        ]
+        fixture["data"]["list"] = [item]
+        fixture["data"]["result_total"] = 1
+        fetch, _ = make_machine_dispatcher(
+            REGIONS, CATALOG, {1: fixture}
+        )
+        adapter = AutoDLAdapter(
+            token="tok", env={}, fetch=fetch, clock=fixed_clock
+        )
+        offer = adapter.list_machines(
+            region="西北B区", gpu_model="RTX 4090"
+        )[0]
+        self.assertEqual(offer.price_per_hour, 2.08)
+        plans = {
+            plan["unit"]: plan
+            for plan in offer.extra["price_plans"]
+        }
+        self.assertEqual(plans["hour"]["price"], 2.08)
+        self.assertEqual(plans["day"]["price"], 46.55)
+        self.assertEqual(plans["month"]["price"], 1136.2)

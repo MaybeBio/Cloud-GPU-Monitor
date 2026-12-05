@@ -107,7 +107,7 @@ class WebServerTests(unittest.TestCase):
             "platform-filter", "target-filter", "search-input",
             "min-free", "max-price", "sort-select",
             "interval-select", "stale-banner", "cards",
-            "数据状态", "等待第一次刷新",
+            "数据状态", "等待第一次刷新", "detail", "价格方案",
         ):
             self.assertIn(element, text)
 

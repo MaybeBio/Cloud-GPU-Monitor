@@ -316,6 +316,24 @@ class GongjiAdapter:
                         "discount_price_raw": item.get(
                             "discount_price"
                         ),
+                        "price_plans": (
+                            [
+                                {
+                                    "unit": "hour",
+                                    "price": round(
+                                        price_per_hour, 2
+                                    ),
+                                    "original": round(
+                                        price_per_hour, 2
+                                    ),
+                                    "member": None,
+                                    "scope": "gpu",
+                                    "raw": {},
+                                }
+                            ]
+                            if price_per_hour is not None
+                            else []
+                        ),
                         "raw": dict(item),
                     },
                 )

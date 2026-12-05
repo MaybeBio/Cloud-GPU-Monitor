@@ -607,6 +607,18 @@ class AutoDLAdapter:
         else:
             price = float(price_raw) / 1000
 
+        price_plans = _autodl_price_plans(item, machine_id)
+        hour_plan = next(
+            (
+                plan
+                for plan in price_plans
+                if plan["unit"] == "hour"
+            ),
+            None,
+        )
+        if hour_plan is not None:
+            price = hour_plan["price"]
+
         base = item.get("machine_base_info") or {}
         if not isinstance(base, dict):
             raise AdapterError(
@@ -639,12 +651,32 @@ class AutoDLAdapter:
             checked_at=checked_at,
             extra={
                 "machine_alias": item.get("machine_alias"),
+                "machine_name": item.get("machine_name"),
+                "machine_tags": item.get("machine_tag_info"),
+                "rent_deadline": item.get("rent_deadline"),
+                "machine_sku_info": item.get("machine_sku_info"),
+                "price_plans": price_plans,
+                "disk_expand_price": item.get(
+                    "data_disk_expand_price"
+                ),
+                "max_instance_disk_size": item.get(
+                    "max_instance_disk_size"
+                ),
+                "max_data_disk_expand_size": item.get(
+                    "max_data_disk_expand_size"
+                ),
+                "disk_type": item.get("disk_type"),
+                "driver_version": item.get("driver_version"),
+                "floating_point_hash_rate": item.get(
+                    "floating_point_hash_rate"
+                ),
                 "cpu_per_gpu": item.get("cpu_per_gpu"),
                 "mem_per_gpu": item.get("mem_per_gpu"),
                 "highest_cuda_version": item.get(
                     "highest_cuda_version"
                 ),
                 "cpu_name": cpu_name,
+                "machine_base_info": base,
                 "on_line": item.get("on_line"),
                 "region_sign": item.get("region_sign"),
                 "raw": dict(item),
@@ -1059,6 +1091,92 @@ class AutoDLAdapter:
                 f"实得 {len(rows)} 条"
             )
         return rows
+
+
+_AUTODL_PLAN_UNITS = {
+    "payg": "hour",
+    "daily": "day",
+    "weekly": "week",
+    "monthly": "month",
+    "yearly": "year",
+}
+
+
+def _autodl_price_plans(item, machine_id: str) -> list:
+    skus = item.get("machine_sku_info")
+    if skus is None:
+        return []
+    if not isinstance(skus, list):
+        raise AdapterError(
+            f"AutoDL 响应格式异常: {machine_id}.machine_sku_info 非法"
+        )
+    plans = []
+    for sku in skus:
+        if not isinstance(sku, dict):
+            raise AdapterError(
+                "AutoDL 响应格式异常: machine_sku_info 条目非法"
+            )
+        unit = _AUTODL_PLAN_UNITS.get(sku.get("type"))
+        if unit is None:
+            continue
+        current = _positive_price(
+            sku.get("current_price"), machine_id
+        )
+        if current is None:
+            continue
+        normal = current
+        member = None
+        levels = sku.get("level_config")
+        if levels is not None:
+            if not isinstance(levels, list):
+                raise AdapterError(
+                    "AutoDL 响应格式异常: level_config 非法"
+                )
+            for level in levels:
+                if not isinstance(level, dict):
+                    continue
+                price = _positive_price(
+                    level.get("discounted_price"), machine_id
+                )
+                if price is None:
+                    continue
+                if level.get("level_name") == "normal_user":
+                    normal = price
+                elif level.get("level_name") == "member_user":
+                    member = price
+        chosen = member if member is not None else normal
+        plans.append(
+            {
+                "unit": unit,
+                "price": round(chosen, 2),
+                "original": round(normal, 2),
+                "member": (
+                    round(member, 2)
+                    if member is not None
+                    else None
+                ),
+                "scope": "gpu",
+                "raw": dict(sku),
+            }
+        )
+    return plans
+
+
+def _positive_price(value, context: str):
+    if value in (None, ""):
+        return None
+    if isinstance(value, bool) or not isinstance(
+        value, (int, float)
+    ):
+        raise AdapterError(
+            f"AutoDL 响应格式异常: {context}.price 非法"
+        )
+    number = float(value) / 1000
+    if not math.isfinite(number) or number <= 0:
+        raise AdapterError(
+            f"AutoDL 响应格式异常: {context}.price 非法"
+        )
+    return number
 
 
 def _flatten_base_images(nodes, path=()):

@@ -468,3 +468,25 @@ class CatalogTests(unittest.TestCase):
                 {"name": "北京B区", "count": 1},
             ],
         )
+
+
+class PricePlanTests(unittest.TestCase):
+    def test_prepaid_skus(self):
+        item = machine("m-1", price=2.5)
+        item["skuList"].extend(
+            [
+                {"skuName": "daily", "status": 1, "enable": 1, "price": 42.75},
+                {"skuName": "weekly", "status": 1, "enable": 1, "price": 286.9},
+                {"skuName": "monthly", "status": 1, "enable": 1, "price": 1100.1},
+            ]
+        )
+        adapter, _ = make_adapter({1: page([item])})
+        offer = adapter.list_machines(min_free=0)[0]
+        plans = {
+            plan["unit"]: plan["price"]
+            for plan in offer.extra["price_plans"]
+        }
+        self.assertEqual(plans["hour"], 2.5)
+        self.assertEqual(plans["day"], 42.75)
+        self.assertEqual(plans["week"], 286.9)
+        self.assertEqual(plans["month"], 1100.1)

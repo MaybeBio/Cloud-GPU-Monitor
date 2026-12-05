@@ -312,6 +312,8 @@ class GpuShareAdapter:
             )
         )
 
+        price_plans = _gpushare_price_plans(skus, machine_id)
+
         memory = _size_gb(info.get("gpuMemory"), raw_bytes=False)
         memory_total = _size_gb(
             info.get("memoryTotal"), raw_bytes=True
@@ -387,9 +389,59 @@ class GpuShareAdapter:
                 "payg_status": sku_status,
                 "payg_enable": sku_enable,
                 "sku_price": price,
+                "price_plans": price_plans,
+                "skus": skus,
                 "raw": dict(item),
             },
         )
+
+
+_GPUSHARE_PLAN_UNITS = {
+    "payg": "hour",
+    "daily": "day",
+    "weekly": "week",
+    "monthly": "month",
+    "yearly": "year",
+}
+
+
+def _gpushare_price_plans(skus, machine_id: str) -> list:
+    plans = []
+    for item in skus:
+        if not isinstance(item, dict):
+            continue
+        unit = _GPUSHARE_PLAN_UNITS.get(item.get("skuName"))
+        if unit is None:
+            continue
+        status = _as_int(
+            item.get("status"), "status", machine_id
+        )
+        enable = _as_int(
+            item.get("enable"), "enable", machine_id
+        )
+        if status != 1 or enable != 1:
+            continue
+        raw_price = item.get("price")
+        if raw_price in (None, ""):
+            continue
+        price = _as_float(
+            raw_price, "price", machine_id
+        )
+        if price < 0:
+            raise AdapterError(
+                f"恒源云响应格式异常: {machine_id}.price 为负"
+            )
+        plans.append(
+            {
+                "unit": unit,
+                "price": round(price, 2),
+                "original": round(price, 2),
+                "member": None,
+                "scope": "gpu",
+                "raw": dict(item),
+            }
+        )
+    return plans
 
 
 def _jwt_expiry(token: str):

@@ -63,7 +63,7 @@ cp config.example.json ~/.cloudgpu/config.json
   },
   "targets": [
     {"name": "mornai-4090", "platform": "mornai", "gpu": ["4090"]},
-    {"name": "autodl-4090", "platform": "autodl", "scope": "region", "gpu": ["4090"]},
+    {"name": "autodl-4090", "platform": "autodl", "scope": "machine", "region": "西北B区", "gpu": "RTX 4090"},
     {"name": "gpushare-4090", "platform": "gpushare", "gpu": "4090"},
     {"name": "gongji-4090", "platform": "gongji", "gpu": "4090"},
     {"name": "matpool-4090", "platform": "matpool", "gpu": "4090"},
@@ -71,6 +71,8 @@ cp config.example.json ~/.cloudgpu/config.json
   ]
 }
 ```
+
+AutoDL 的地区级接口只返回空闲/总数，不返回价格和机器详情。要看价格、包日/包周/包月方案和完整机器信息，AutoDL target 用 `scope: "machine"`，并指定一个地区和精确型号；多个型号/地区就配多个 target。
 
 token 只放在本机，文件权限设为 600：
 
@@ -127,7 +129,7 @@ cloudgpu tui --config ~/.cloudgpu/config.json \
 | 鼠标左键 | 点击选中行 |
 | `?` | 帮助 |
 
-宽终端会显示右侧详情面板，包括价格、显存、机器、CPU、内存和链接；窄终端自动只显示列表。
+宽终端会显示右侧详情面板，包括按量/包日/包周/包月/包年价格、显存、机器、CPU、内存、磁盘、驱动、CUDA 和链接；窄终端自动只显示列表。
 
 TUI 需要在交互终端里运行。SSH 登录服务器后直接执行，不要通过管道、`nohup` 或 CI 运行。
 

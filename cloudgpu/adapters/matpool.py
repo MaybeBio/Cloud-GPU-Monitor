@@ -289,6 +289,9 @@ class MatpoolAdapter:
 
         region = DOMAIN_NAMES.get(domain, f"domain-{domain}")
         ram_per_gpu = round(ram_mb / 1024, 1)
+        price_plans = _matpool_price_plans(
+            hardware, price_per_hour, str(agent_id)
+        )
 
         return GpuOffer(
             platform=self.platform,
@@ -324,6 +327,7 @@ class MatpoolAdapter:
                 "items": item.get("items"),
                 "price_millicent": raw_price,
                 "discount_price_millicent": raw_discount,
+                "price_plans": price_plans,
                 "raw": dict(item),
             },
         )
@@ -354,6 +358,65 @@ class MatpoolAdapter:
             {"name": name, "count": count}
             for name, count in sorted(counts.items())
         ]
+
+
+_MATPOOL_PLAN_UNITS = {
+    5: "day",
+    3: "week",
+    1: "month",
+}
+
+
+def _matpool_price_plans(hardware, hourly, context: str) -> list:
+    plans = []
+    if hourly is not None:
+        plans.append(
+            {
+                "unit": "hour",
+                "price": round(hourly, 2),
+                "original": round(hourly, 2),
+                "member": None,
+                "scope": "gpu",
+                "raw": {},
+            }
+        )
+    items = hardware.get("items")
+    if items is None:
+        return plans
+    if not isinstance(items, list):
+        raise AdapterError(
+            f"矩池云响应格式异常: {context}.items 非法"
+        )
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        unit = _MATPOOL_PLAN_UNITS.get(item.get("paymentType"))
+        if unit is None:
+            continue
+        prices = item.get("prices")
+        if not isinstance(prices, list) or not prices:
+            continue
+        first = prices[0]
+        if not isinstance(first, dict):
+            continue
+        cents = _as_float(
+            first.get("priceCent"), "priceCent", context
+        )
+        if cents < 0:
+            raise AdapterError(
+                f"矩池云响应格式异常: {context}.priceCent 为负"
+            )
+        plans.append(
+            {
+                "unit": unit,
+                "price": round(cents / 100, 2),
+                "original": round(cents / 100, 2),
+                "member": None,
+                "scope": "gpu",
+                "raw": dict(item),
+            }
+        )
+    return plans
 
 
 def _validate_page(response):

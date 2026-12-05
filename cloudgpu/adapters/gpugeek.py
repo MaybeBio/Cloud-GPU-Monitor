@@ -444,6 +444,24 @@ class GPUGeekAdapter:
                 "instance_discount": discount,
                 "original_price": price,
                 "discounted_price": price_per_hour,
+                "price_plans": (
+                    [
+                        {
+                            "unit": "hour",
+                            "price": price_per_hour,
+                            "original": price,
+                            "member": (
+                                price_per_hour
+                                if discount != 1.0
+                                else None
+                            ),
+                            "scope": "gpu",
+                            "raw": {},
+                        }
+                    ]
+                    if price_per_hour is not None
+                    else []
+                ),
                 "label_id": item.get("labelId"),
                 "label_name": item.get("labelName"),
                 "icon_url": item.get("iconUrl"),

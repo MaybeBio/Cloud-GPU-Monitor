@@ -267,3 +267,23 @@ class FilterTests(unittest.TestCase):
             for item in adapter.list_regions()
         }
         self.assertEqual(regions, {"1区": 1, "16区": 1})
+
+
+class PricePlanTests(unittest.TestCase):
+    def test_prepaid_items(self):
+        item = machine(900)
+        item["hardware"]["items"] = [
+            {"paymentType": 5, "prices": [{"type": 1, "priceCent": 1188}]},
+            {"paymentType": 3, "prices": [{"type": 1, "priceCent": 7392}]},
+            {"paymentType": 1, "prices": [{"type": 1, "priceCent": 27720}]},
+        ]
+        adapter, _ = make_adapter({1: page([item])})
+        offer = adapter.list_machines(min_free=0)[0]
+        plans = {
+            plan["unit"]: plan["price"]
+            for plan in offer.extra["price_plans"]
+        }
+        self.assertEqual(plans["hour"], 0.55)
+        self.assertEqual(plans["day"], 11.88)
+        self.assertEqual(plans["week"], 73.92)
+        self.assertEqual(plans["month"], 277.2)

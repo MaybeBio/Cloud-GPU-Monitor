@@ -318,8 +318,32 @@ class ViewTests(unittest.TestCase):
         self.assertEqual(view.scroll, 1)
 
     def test_two_pane_detail(self):
+        from dataclasses import replace
+
+        raw = state()
+        item = raw.snapshot.items[0]
+        offer = replace(
+            item.offer,
+            extra={
+                "machine_alias": "288机",
+                "rent_deadline": "2027-10-01",
+                "price_plans": [
+                    {"unit": "hour", "price": 1.98,
+                     "original": 2.08, "member": 1.98},
+                    {"unit": "month", "price": 1100.1,
+                     "original": 1158.0, "member": 1100.1},
+                ],
+            },
+        )
+        snap = Snapshot(
+            (SnapshotItem("a", offer),),
+            (),
+            "t",
+            1,
+            1,
+        )
         lines = render_screen(
-            state(),
+            DashboardState(snap, None, "a", "b", False),
             width=130,
             height=24,
             config_path="x",
@@ -328,6 +352,8 @@ class ViewTests(unittest.TestCase):
         self.assertIn("选中详情", text)
         self.assertIn("Target", text)
         self.assertIn("价格/时", text)
+        self.assertIn("包月", text)
+        self.assertIn("机器别名", text)
 
     def test_move_selection_scrolls(self):
         items = tuple(

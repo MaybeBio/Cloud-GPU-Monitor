@@ -461,6 +461,102 @@ def _detail_lines(row, width: int) -> list:
         pairs.append(
             ("每卡内存", f"{extra['ram_per_gpu_gb']}G")
         )
+    if extra.get("machine_alias"):
+        pairs.append(("机器别名", str(extra["machine_alias"])))
+    if extra.get("rent_deadline"):
+        pairs.append(("可租至", str(extra["rent_deadline"])))
+    tags = _tag_text(extra.get("machine_tags"))
+    if tags:
+        pairs.append(("标签", tags))
+    if extra.get("cpu_name"):
+        pairs.append(("CPU", str(extra["cpu_name"])))
+    for key, label in (
+        ("cpu_per_gpu", "每卡 CPU"),
+        ("cpu_core_num", "CPU 核数"),
+        ("cpu_cores", "CPU 核数"),
+    ):
+        if extra.get(key) is not None:
+            pairs.append((label, f"{extra[key]} 核"))
+            break
+    if extra.get("mem_per_gpu") is not None:
+        pairs.append(
+            ("每卡内存", _gb_from_bytes(extra["mem_per_gpu"]))
+        )
+    if extra.get("memory_gb") is not None:
+        pairs.append(("内存", f"{extra['memory_gb']}G"))
+    if extra.get("ram_per_gpu_gb") is not None:
+        pairs.append(
+            ("每卡内存", f"{extra['ram_per_gpu_gb']}G")
+        )
+    base = extra.get("machine_base_info")
+    if isinstance(base, dict):
+        if base.get("cpu_name"):
+            pairs.append(("CPU 型号", str(base["cpu_name"])))
+        if base.get("memory") is not None:
+            pairs.append(
+                ("总内存", _gb_from_bytes(base["memory"]))
+            )
+        if base.get("disk_size") is not None:
+            pairs.append(
+                ("磁盘", _gb_from_bytes(base["disk_size"]))
+            )
+        if base.get("os_name"):
+            pairs.append(("系统", str(base["os_name"])))
+    if extra.get("max_instance_disk_size") is not None:
+        pairs.append(
+            (
+                "系统盘",
+                _gb_from_bytes(extra["max_instance_disk_size"]),
+            )
+        )
+    if extra.get("max_data_disk_expand_size") is not None:
+        pairs.append(
+            (
+                "可扩数据盘",
+                _gb_from_bytes(
+                    extra["max_data_disk_expand_size"]
+                ),
+            )
+        )
+    if extra.get("disk_gb") is not None:
+        pairs.append(("磁盘", f"{extra['disk_gb']}G"))
+    if extra.get("disk_type"):
+        pairs.append(("磁盘类型", str(extra["disk_type"])))
+    if extra.get("driver_version") or extra.get("driver"):
+        pairs.append(
+            (
+                "驱动",
+                str(
+                    extra.get("driver_version")
+                    or extra.get("driver")
+                ),
+            )
+        )
+    if extra.get("highest_cuda_version") or extra.get("max_cuda"):
+        pairs.append(
+            (
+                "CUDA",
+                str(
+                    extra.get("highest_cuda_version")
+                    or extra.get("max_cuda")
+                ),
+            )
+        )
+    if extra.get("gpu_toolkit_version"):
+        pairs.append(
+            ("CUDA", str(extra["gpu_toolkit_version"]))
+        )
+    if extra.get("floating_point_hash_rate"):
+        pairs.append(
+            (
+                "算力",
+                str(extra["floating_point_hash_rate"]),
+            )
+        )
+    if extra.get("tflops") is not None:
+        pairs.append(("TFLOPS", str(extra["tflops"])))
+    if extra.get("vm_type"):
+        pairs.append(("虚拟化", str(extra["vm_type"])))
     if row.get("description"):
         pairs.append(("说明", str(row["description"])))
     for label, value in pairs:
@@ -470,6 +566,34 @@ def _detail_lines(row, width: int) -> list:
                 "detail",
             )
         )
+    plans = extra.get("price_plans") or []
+    if plans:
+        lines.append(("", "detail"))
+        lines.append(("价格方案", "detail_title"))
+        for plan in plans:
+            unit = {
+                "hour": "按量/时",
+                "day": "包日",
+                "week": "包周",
+                "month": "包月",
+                "year": "包年",
+            }.get(plan.get("unit"), plan.get("unit", ""))
+            text = f"{unit} ¥{plan.get('price', 0):.2f}"
+            original = plan.get("original")
+            if (
+                original is not None
+                and abs(original - plan.get("price", 0)) > 0.005
+            ):
+                text += f"（原价 ¥{original:.2f}）"
+            member = plan.get("member")
+            if (
+                member is not None
+                and abs(member - plan.get("price", 0)) > 0.005
+            ):
+                text += f"（会员 ¥{member:.2f}）"
+            lines.append(
+                (truncate_cells(text, width), "detail")
+            )
     if row.get("url"):
         lines.append(("", "detail"))
         lines.append(("链接", "detail_title"))
@@ -477,6 +601,32 @@ def _detail_lines(row, width: int) -> list:
             (truncate_cells(row["url"], width), "detail")
         )
     return lines
+
+
+def _gb_from_bytes(value) -> str:
+    try:
+        number = float(value) / 1024**3
+    except (TypeError, ValueError):
+        return str(value)
+    return f"{number:.0f}G"
+
+
+def _tag_text(tags) -> str:
+    if not isinstance(tags, list):
+        return ""
+    names = []
+    for tag in tags:
+        if isinstance(tag, dict):
+            name = (
+                tag.get("name")
+                or tag.get("tag_name")
+                or tag.get("label")
+            )
+            if name:
+                names.append(str(name))
+        elif isinstance(tag, str) and tag:
+            names.append(tag)
+    return " / ".join(names)
 
 
 def _footer_line(state, view, rows, data_height) -> str:
