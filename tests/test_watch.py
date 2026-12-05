@@ -554,6 +554,29 @@ class TargetScopeTests(unittest.TestCase):
         self.assertEqual(again_a, [])
         self.assertEqual(again_b, [])
 
+    def test_target_with_pipe_resets_and_realerts(self):
+        offer = autodl_offer("RTX 4090", 1, "machine", "西北B区", "m-1")
+        state = WatchState()
+        args = dict(
+            platform="autodl",
+            kinds=("machine",),
+            gpu_patterns=(),
+            min_free=1,
+            checked_at="t",
+            target="a|b",
+        )
+        first = evaluate_success([offer], state, **args)
+        self.assertEqual([e.kind for e in first], ["available"])
+        evaluate_success([], state, **args)
+        self.assertEqual(
+            state.inventory[
+                "autodl|machine|西北B区|RTX 4090|m-1|a%7Cb"
+            ]["free"],
+            0,
+        )
+        again = evaluate_success([offer], state, **args)
+        self.assertEqual([e.kind for e in again], ["available"])
+
 
 class FetchClosureTests(unittest.TestCase):
     def test_run_watch_uses_fetch_offers_closure(self):

@@ -167,6 +167,7 @@ def evaluate_success(
             )
 
     current_keys = set()
+    escaped_target = target.replace("|", "%7C")
     for offer in offers:
         if offer.platform != platform or offer.service_kind not in kinds:
             continue
@@ -207,7 +208,7 @@ def evaluate_success(
         if parts is None or not isinstance(value, dict):
             continue
         key_platform, key_kind, _region, _model, _machine, key_target = parts
-        if (key_target or "") != target:
+        if (key_target or "") != escaped_target:
             continue
         if reset_prefixes and not any(
             key.startswith(prefix) for prefix in reset_prefixes
