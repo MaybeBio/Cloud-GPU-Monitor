@@ -97,6 +97,7 @@ def collect_snapshot(
         targets_ok += 1
         for offer in target_offers:
             key = (
+                target.name,
                 offer.platform,
                 offer.service_kind,
                 offer.region,

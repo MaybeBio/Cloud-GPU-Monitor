@@ -36,14 +36,19 @@ class WatchState:
         model: str,
         region=None,
         machine_id=None,
+        target: str = "",
     ) -> str:
         if not region and not machine_id:
-            return f"{platform}|{kind}|{model}"
-        machine = (machine_id or "").replace("|", "%7C")
-        return (
-            f"{platform}|{kind}|{region or ''}|{model}|"
-            f"{machine}"
-        )
+            key = f"{platform}|{kind}|{model}"
+        else:
+            machine = (machine_id or "").replace("|", "%7C")
+            key = (
+                f"{platform}|{kind}|{region or ''}|{model}|"
+                f"{machine}"
+            )
+        if target:
+            key = f"{key}|{target.replace('|', '%7C')}"
+        return key
 
     @staticmethod
     def failure_key(platform: str, kind: str, scope=None) -> str:
@@ -65,6 +70,15 @@ class WatchState:
 
         if not isinstance(payload, dict):
             warn("状态文件损坏，按空状态继续: 顶层不是对象")
+            return cls()
+
+        version = payload.get("version", 1)
+        if (
+            isinstance(version, bool)
+            or not isinstance(version, int)
+            or version not in (1, 2)
+        ):
+            warn(f"状态文件版本不支持，按空状态继续: {version}")
             return cls()
 
         inventory = payload.get("inventory", {})
@@ -101,7 +115,7 @@ class WatchState:
         path = Path(path)
         path.parent.mkdir(parents=True, exist_ok=True)
         payload = {
-            "version": 1,
+            "version": 2,
             "inventory": self.inventory,
             "failures": self.failures,
         }
@@ -136,6 +150,7 @@ def evaluate_success(
     checked_at: str,
     reset_prefixes: Sequence[str] = (),
     failure_scope=None,
+    target: str = "",
 ) -> list[AlertEvent]:
     events = []
 
@@ -161,6 +176,7 @@ def evaluate_success(
             offer.gpu_model,
             offer.region,
             offer.machine_id,
+            target=target,
         )
         current_keys.add(key)
 
@@ -190,7 +206,9 @@ def evaluate_success(
         parts = _inventory_parts(key)
         if parts is None or not isinstance(value, dict):
             continue
-        key_platform, key_kind, _region, _model, _machine = parts
+        key_platform, key_kind, _region, _model, _machine, key_target = parts
+        if (key_target or "") != target:
+            continue
         if reset_prefixes and not any(
             key.startswith(prefix) for prefix in reset_prefixes
         ):
@@ -326,7 +344,9 @@ def _available_body(offer: GpuOffer, checked_at: str) -> str:
 def _inventory_parts(key: str):
     parts = key.split("|")
     if len(parts) == 3:
-        return parts[0], parts[1], None, parts[2], None
+        return parts[0], parts[1], None, parts[2], None, None
+    if len(parts) == 4:
+        return parts[0], parts[1], None, parts[2], None, parts[3]
     if len(parts) == 5:
         return (
             parts[0],
@@ -334,6 +354,16 @@ def _inventory_parts(key: str):
             parts[2] or None,
             parts[3],
             parts[4] or None,
+            None,
+        )
+    if len(parts) == 6:
+        return (
+            parts[0],
+            parts[1],
+            parts[2] or None,
+            parts[3],
+            parts[4] or None,
+            parts[5],
         )
     return None
 
@@ -601,6 +631,7 @@ def run_watch_jobs(
                             checked_at=checked_at,
                             reset_prefixes=job.reset_prefixes,
                             failure_scope=job.name,
+                            target=job.name,
                         )
                     )
                     for kind in ok_kinds:

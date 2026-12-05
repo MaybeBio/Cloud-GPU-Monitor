@@ -196,22 +196,16 @@ class SnapshotTests(unittest.TestCase):
         self.assertEqual(len(snapshot.errors), 2)
         self.assertEqual(snapshot.items, ())
 
-    def test_dedupes_same_offer_across_targets(self):
+    def test_snapshot_keeps_same_offer_for_each_target(self):
         offer = make_offer()
-        fake = FakeMornAI([offer])
-        snapshot = collect_snapshot(
-            config(
-                [
-                    target("first", "mornai", gpu=("4090",)),
-                    target("second", "mornai", gpu=("4090",)),
-                ]
-            ),
-            adapters={"mornai": fake},
-            clock=self.clock(),
+        cfg = config([
+            target("a", "mornai"),
+            target("b", "mornai"),
+        ])
+        snap = collect_snapshot(
+            cfg, adapters={"mornai": FakeMornAI([offer])}
         )
-        self.assertEqual(len(snapshot.items), 1)
-        self.assertEqual(snapshot.items[0].target, "first")
-        self.assertEqual(snapshot.targets_ok, 2)
+        self.assertEqual([item.target for item in snap.items], ["a", "b"])
 
     def test_dedupe_keeps_different_machine_ids(self):
         offers = [

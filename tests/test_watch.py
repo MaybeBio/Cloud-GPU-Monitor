@@ -1,4 +1,5 @@
 import io
+import json
 import tempfile
 import unittest
 from contextlib import redirect_stderr
@@ -312,6 +313,30 @@ class StateTests(unittest.TestCase):
             self.assertTrue(loaded.failures["mornai|cloud"])
             self.assertEqual(oct(path.stat().st_mode & 0o777), "0o600")
 
+    def test_save_writes_version_two(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "state.json"
+            WatchState().save(path)
+            payload = json.loads(
+                path.read_text(encoding="utf-8")
+            )
+            self.assertEqual(payload["version"], 2)
+
+    def test_load_accepts_version_one(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "state.json"
+            path.write_text(
+                '{"version": 1, "inventory": '
+                '{"mornai|cloud|X": {"free": 1, "checked_at": "t"}}, '
+                '"failures": {}}',
+                encoding="utf-8",
+            )
+            state = WatchState.load(path)
+            self.assertEqual(
+                state.inventory,
+                {"mornai|cloud|X": {"free": 1, "checked_at": "t"}},
+            )
+
     def test_corrupt_file_warns_and_returns_empty(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "state.json"
@@ -477,6 +502,57 @@ class AutoDLKeyTests(unittest.TestCase):
         )
         self.assertEqual(len(events), 1)
         self.assertIn("mornai|cloud|RTX4090_48", state.inventory)
+
+
+class TargetScopeTests(unittest.TestCase):
+    def test_inventory_key_appends_target_suffix(self):
+        key = WatchState.inventory_key(
+            "autodl", "machine", "RTX 4090", "西北B区", "m-1",
+            target="job-a",
+        )
+        self.assertEqual(
+            key, "autodl|machine|西北B区|RTX 4090|m-1|job-a"
+        )
+
+    def test_two_targets_same_offer_alert_independently(self):
+        offer = autodl_offer("RTX 4090", 1, "machine", "西北B区", "m-1")
+        state = WatchState()
+        first = evaluate_success(
+            [offer], state, platform="autodl",
+            kinds=("machine",), gpu_patterns=(), min_free=1,
+            checked_at="t", target="job-a",
+        )
+        second = evaluate_success(
+            [offer], state, platform="autodl",
+            kinds=("machine",), gpu_patterns=(), min_free=1,
+            checked_at="t", target="job-b",
+        )
+        self.assertEqual([e.kind for e in first], ["available"])
+        self.assertEqual([e.kind for e in second], ["available"])
+        self.assertEqual(len(state.inventory), 2)
+
+    def test_inventory_key_escapes_target_pipes(self):
+        key = WatchState.inventory_key(
+            "mornai", "cloud", "X", target="a|b",
+        )
+        self.assertEqual(key, "mornai|cloud|X|a%7Cb")
+
+    def test_other_target_does_not_reset_absence(self):
+        offer = autodl_offer("RTX 4090", 1, "machine", "西北B区", "m-1")
+        state = WatchState()
+        args = dict(
+            platform="autodl",
+            kinds=("machine",),
+            gpu_patterns=(),
+            min_free=1,
+            checked_at="t",
+        )
+        evaluate_success([offer], state, target="job-a", **args)
+        evaluate_success([offer], state, target="job-b", **args)
+        again_a = evaluate_success([offer], state, target="job-a", **args)
+        again_b = evaluate_success([offer], state, target="job-b", **args)
+        self.assertEqual(again_a, [])
+        self.assertEqual(again_b, [])
 
 
 class FetchClosureTests(unittest.TestCase):
