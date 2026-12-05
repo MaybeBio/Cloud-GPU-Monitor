@@ -1,7 +1,7 @@
 import json
 import tempfile
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from cloudgpu.adapters.autodl import AutoDLImage, AutoDLQuote
@@ -13,6 +13,7 @@ from cloudgpu.autodl_buy import (
 )
 from cloudgpu.config import load_config
 from cloudgpu.errors import (
+    AdapterError,
     AuthFailedError,
     OrderRejectedError,
     OrderUncertainError,
@@ -20,6 +21,7 @@ from cloudgpu.errors import (
 from cloudgpu.grab import (
     load_grab_options,
     plan_grab,
+    reconcile_delayed,
     run_execute,
     run_shadow,
 )
@@ -123,6 +125,25 @@ class FakeAdapter:
 
     def list_instances(self, *, name=""):
         return []
+
+
+class FakeTime:
+    """可推进的时钟，sleep 会同步前进。"""
+
+    def __init__(self):
+        self.current = datetime(
+            2026, 12, 5, tzinfo=timezone.utc
+        )
+        self.sleeps = []
+
+    def clock(self):
+        return self.current
+
+    def sleep(self, seconds):
+        self.sleeps.append(seconds)
+        self.current = self.current + timedelta(
+            seconds=seconds
+        )
 
 
 def machine_target(**extra):
@@ -1048,6 +1069,325 @@ class ExecuteModeTests(unittest.TestCase):
         self.assertEqual(second.write_calls, [])
         self.assertEqual(store.load("a").phase, "success")
         self.assertEqual(len(orders.all()), 1)
+
+    def test_reconcile_delayed_marks_created(self):
+        orders = self.order_store()
+        order_id = orders.create_intent(
+            instance_name="grab-late",
+            machine_id="m-1",
+            gpu_model="RTX 4090",
+            gpu_count=1,
+            image_id="base:img",
+            hourly_total=4.2,
+        )
+        run = GrabRun(
+            target="a",
+            phase="review",
+            instance_name="grab-late",
+            order_id=order_id,
+            image_id="base:img",
+            count=1,
+            max_hourly=5.0,
+            attempts=1,
+            consecutive_errors=0,
+            last_machine="m-1",
+            last_price=4.2,
+            message="",
+            created_at="2026-12-05T00:00:00Z",
+            updated_at="2026-12-05T00:00:00Z",
+        )
+
+        class Instance:
+            uuid = "u-late"
+            name = "grab-late"
+
+        adapter = FakeAdapter()
+        adapter.list_instances = lambda *, name="": [Instance()]
+        result = reconcile_delayed(
+            adapter, orders, run, seconds=30
+        )
+        self.assertEqual(result, "created")
+        row = orders.get(order_id)
+        self.assertEqual(row["status"], "created")
+        self.assertEqual(row["instance_uuid"], "u-late")
+
+    def test_reconcile_delayed_resolves_not_created(self):
+        orders = self.order_store()
+        order_id = orders.create_intent(
+            instance_name="grab-absent",
+            machine_id="m-1",
+            gpu_model="RTX 4090",
+            gpu_count=1,
+            image_id="base:img",
+            hourly_total=4.2,
+        )
+        run = GrabRun(
+            target="a",
+            phase="review",
+            instance_name="grab-absent",
+            order_id=order_id,
+            image_id="base:img",
+            count=1,
+            max_hourly=5.0,
+            attempts=1,
+            consecutive_errors=0,
+            last_machine="m-1",
+            last_price=4.2,
+            message="",
+            created_at="2026-12-05T00:00:00Z",
+            updated_at="2026-12-05T00:00:00Z",
+        )
+        adapter = FakeAdapter()
+        fake_time = FakeTime()
+        result = reconcile_delayed(
+            adapter,
+            orders,
+            run,
+            seconds=60,
+            sleeper=fake_time.sleep,
+            clock=fake_time.clock,
+        )
+        self.assertEqual(result, "not_created")
+        self.assertEqual(
+            orders.get(order_id)["status"], "not_created"
+        )
+        self.assertEqual(fake_time.sleeps, [30, 30])
+
+    def test_reconcile_delayed_uncertain_never_not_created(self):
+        orders = self.order_store()
+        order_id = orders.create_intent(
+            instance_name="grab-uncertain",
+            machine_id="m-1",
+            gpu_model="RTX 4090",
+            gpu_count=1,
+            image_id="base:img",
+            hourly_total=4.2,
+        )
+        order = orders.get(order_id)
+        orders.mark_status(
+            order_id, "unknown", order["error"]
+        )
+        run = GrabRun(
+            target="a",
+            phase="review",
+            instance_name="grab-uncertain",
+            order_id=order_id,
+            image_id="base:img",
+            count=1,
+            max_hourly=5.0,
+            attempts=1,
+            consecutive_errors=0,
+            last_machine="m-1",
+            last_price=4.2,
+            message="",
+            created_at="2026-12-05T00:00:00Z",
+            updated_at="2026-12-05T00:00:00Z",
+        )
+        adapter = FakeAdapter()
+        fake_time = FakeTime()
+        result = reconcile_delayed(
+            adapter,
+            orders,
+            run,
+            seconds=30,
+            sleeper=fake_time.sleep,
+            clock=fake_time.clock,
+            allow_not_created=False,
+        )
+        self.assertEqual(result, "review")
+        self.assertEqual(
+            orders.get(order_id)["status"], "unknown"
+        )
+
+    def test_rejected_order_delayed_instance_found(self):
+        adapter = FakeAdapter()
+        adapter.create_error = OrderRejectedError(
+            "sold", kind="sold_out"
+        )
+        state = {"visible": False}
+
+        def list_instances(*, name=""):
+            if not state["visible"]:
+                return []
+
+            class Instance:
+                uuid = "u-late"
+
+            Instance.name = name
+            return [Instance()]
+
+        adapter.list_instances = list_instances
+        fake_time = FakeTime()
+
+        def sleeper(seconds):
+            state["visible"] = True
+            fake_time.sleep(seconds)
+
+        orders = self.order_store()
+        store = self.grab_store()
+        code = self.execute(
+            adapter,
+            orders,
+            store,
+            self.options(
+                grab={"reject_review_seconds": 30},
+                max_attempts=1,
+            ),
+            max_cycles=2,
+            sleeper=sleeper,
+            clock=fake_time.clock,
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(len(adapter.created), 1)
+        rows = orders.all()
+        self.assertEqual(rows[0]["status"], "created")
+        row = store.load("a")
+        self.assertEqual(row.phase, "success")
+        self.assertEqual(row.order_id, rows[0]["id"])
+
+    def test_rejected_order_without_instance_replans(self):
+        class RejectOnceAdapter(FakeAdapter):
+            def __init__(self):
+                super().__init__()
+                self.reject_remaining = 1
+
+            def create_payg_order(self, **kwargs):
+                self.write_calls.append("create_payg_order")
+                self.created.append(kwargs)
+                if self.reject_remaining > 0:
+                    self.reject_remaining -= 1
+                    raise OrderRejectedError(
+                        "sold", kind="sold_out"
+                    )
+                return "u-ok"
+
+        adapter = RejectOnceAdapter()
+        adapter.list_instances = lambda *, name="": []
+        fake_time = FakeTime()
+        orders = self.order_store()
+        store = self.grab_store()
+        code = self.execute(
+            adapter,
+            orders,
+            store,
+            self.options(
+                grab={"reject_review_seconds": 30},
+                max_attempts=2,
+            ),
+            max_cycles=3,
+            sleeper=fake_time.sleep,
+            clock=fake_time.clock,
+            random_func=lambda: 0.0,
+        )
+        self.assertEqual(code, 0)
+        rows = orders.all()
+        self.assertEqual(
+            [row["status"] for row in rows],
+            ["not_created", "created"],
+        )
+        self.assertNotEqual(
+            rows[0]["instance_name"],
+            rows[1]["instance_name"],
+        )
+        self.assertEqual(len(adapter.created), 2)
+        self.assertEqual(store.load("a").phase, "success")
+
+    def test_uncertain_order_without_instance_stays_review(self):
+        adapter = FakeAdapter()
+        adapter.create_error = OrderUncertainError("timeout")
+        adapter.list_instances = lambda *, name="": []
+        fake_time = FakeTime()
+        orders = self.order_store()
+        store = self.grab_store()
+        code = self.execute(
+            adapter,
+            orders,
+            store,
+            self.options(
+                grab={"reject_review_seconds": 30},
+                max_attempts=2,
+            ),
+            max_cycles=2,
+            sleeper=fake_time.sleep,
+            clock=fake_time.clock,
+        )
+        self.assertEqual(code, 4)
+        rows = orders.all()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["status"], "unknown")
+        self.assertEqual(len(adapter.created), 1)
+        self.assertEqual(store.load("a").phase, "review")
+
+    def test_delayed_check_adapter_error_keeps_review(self):
+        adapter = FakeAdapter()
+        adapter.create_error = OrderRejectedError(
+            "sold", kind="sold_out"
+        )
+
+        def fail(*, name=""):
+            raise AdapterError("boom")
+
+        adapter.list_instances = fail
+        orders = self.order_store()
+        store = self.grab_store()
+        code = self.execute(
+            adapter,
+            orders,
+            store,
+            self.options(
+                grab={"reject_review_seconds": 30},
+                max_attempts=2,
+            ),
+            max_cycles=2,
+            sleeper=lambda seconds: None,
+        )
+        self.assertEqual(code, 4)
+        rows = orders.all()
+        self.assertEqual(rows[0]["status"], "unknown")
+        self.assertEqual(store.load("a").phase, "review")
+
+    def test_paused_run_with_created_order_resumes_success(self):
+        orders = self.order_store()
+        order_id = orders.create_intent(
+            instance_name="grab-paused",
+            machine_id="m-1",
+            gpu_model="RTX 4090",
+            gpu_count=1,
+            image_id="base:img",
+            hourly_total=4.2,
+        )
+        orders.mark_created(order_id, "u-1")
+        store = self.grab_store()
+        store.save(
+            GrabRun(
+                target="a",
+                phase="paused",
+                instance_name="grab-paused",
+                order_id=order_id,
+                image_id="base:img",
+                count=1,
+                max_hourly=5.0,
+                attempts=1,
+                consecutive_errors=0,
+                last_machine="m-1",
+                last_price=4.2,
+                message="",
+                created_at="2026-12-05T00:00:00Z",
+                updated_at="2026-12-05T00:00:00Z",
+            )
+        )
+        adapter = FakeAdapter()
+        code = self.execute(
+            adapter,
+            orders,
+            store,
+            self.options(max_attempts=1),
+            max_cycles=2,
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(adapter.write_calls, [])
+        self.assertEqual(len(orders.all()), 1)
+        self.assertEqual(store.load("a").phase, "success")
 
     def test_execute_lock_contention_returns_four(self):
         adapter = FakeAdapter()

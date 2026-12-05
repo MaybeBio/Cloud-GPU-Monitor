@@ -24,6 +24,8 @@ from cloudgpu.errors import (
 from cloudgpu.grab_store import GrabRun
 from cloudgpu.lock import FileLock, LockError
 
+RECONCILE_INTERVAL = 30.0
+
 
 @dataclass(frozen=True)
 class GrabOptions:
@@ -343,6 +345,18 @@ def _execute_loop(
         "review",
     ):
         resume_run = existing
+    elif (
+        existing is not None
+        and existing.phase == "paused"
+        and (
+            existing.order_id is not None
+            or existing.instance_name
+        )
+        and _paused_has_open_order(order_store, existing)
+    ):
+        # 崩溃恢复：paused 记录若仍对应台账中的未决/已创建
+        # 订单，必须先对账，不能直接重新规划新订单。
+        resume_run = existing
     elif blocking:
         resume_run = _blocking_resume_run(
             blocking[0], options, clock
@@ -486,6 +500,52 @@ def _execute_loop(
                 f"{exc}",
                 file=sys.stderr,
             )
+            outcome = reconcile_delayed(
+                adapter,
+                order_store,
+                grab_store.load(options.target),
+                seconds=options.reject_review_seconds,
+                sleeper=sleeper,
+                clock=clock,
+                allow_not_created=True,
+            )
+            if outcome == "created":
+                save(
+                    "success",
+                    f"下单被拒绝但延迟创建了订单 {order_id}",
+                    order_id=order_id,
+                    attempts_value=attempts,
+                )
+                print(
+                    f"已确认延迟创建订单 {order_id}",
+                    file=sys.stderr,
+                )
+                return 0
+            if outcome == "not_created":
+                order_id = None
+                instance_name = None
+                save(
+                    "waiting",
+                    "下单被拒绝且未创建实例，允许重新抢卡",
+                    order_id=None,
+                    instance_name=None,
+                    attempts_value=attempts,
+                )
+                if (
+                    max_cycles is not None
+                    and cycles >= max_cycles
+                ):
+                    break
+                sleeper(
+                    options.interval + _jitter(random_func)
+                )
+                continue
+            save(
+                "review",
+                f"下单被拒绝，延迟创建待核对: {exc}",
+                order_id=order_id,
+                attempts_value=attempts,
+            )
             return 4
         except OrderUncertainError as exc:
             order_id = getattr(exc, "order_id", None)
@@ -500,6 +560,28 @@ def _execute_loop(
                 f"{exc}",
                 file=sys.stderr,
             )
+            outcome = reconcile_delayed(
+                adapter,
+                order_store,
+                grab_store.load(options.target),
+                seconds=options.reject_review_seconds,
+                sleeper=sleeper,
+                clock=clock,
+                allow_not_created=False,
+            )
+            if outcome == "created":
+                save(
+                    "success",
+                    f"结果不明但已确认创建订单 {order_id}",
+                    order_id=order_id,
+                    attempts_value=attempts,
+                )
+                print(
+                    f"已确认创建订单 {order_id}",
+                    file=sys.stderr,
+                )
+                return 0
+            # 结果不明时绝不自动判定未创建，保持 review。
             return 4
         except BuyBlockedError as exc:
             save(
@@ -551,6 +633,162 @@ def _execute_loop(
         return 0
 
     return 0
+
+
+def reconcile_delayed(
+    adapter,
+    order_store,
+    run,
+    *,
+    seconds,
+    sleeper=time.sleep,
+    clock=None,
+    allow_not_created=True,
+) -> str:
+    """在延迟创建窗口内按实例名对账。
+
+    返回 "created" / "not_created" / "review"。适配器或台账
+    出错时一律保持 review，绝不判定为未创建。
+    """
+    clock = clock or _utcnow
+    instance_name = getattr(run, "instance_name", None)
+    if not instance_name:
+        return "review"
+    try:
+        order = _find_order_for_run(order_store, run)
+    except Exception as exc:
+        print(
+            f"错误: 读取订单台账失败: {exc}",
+            file=sys.stderr,
+        )
+        return "review"
+    order_id = (
+        order["id"]
+        if order is not None
+        else getattr(run, "order_id", None)
+    )
+
+    start = clock()
+    max_sleeps = (
+        0
+        if seconds <= 0
+        else int(
+            (seconds + RECONCILE_INTERVAL - 1)
+            // RECONCILE_INTERVAL
+        )
+    )
+    sleeps = 0
+    window_elapsed = False
+    while True:
+        try:
+            rows = adapter.list_instances(name=instance_name)
+        except AuthFailedError as exc:
+            print(
+                f"错误: 延迟创建核对鉴权失败: {exc}",
+                file=sys.stderr,
+            )
+            return "review"
+        except Exception as exc:
+            print(
+                f"错误: 延迟创建核对失败: {exc}",
+                file=sys.stderr,
+            )
+            return "review"
+        match = next(
+            (
+                row
+                for row in rows
+                if getattr(row, "name", None)
+                == instance_name
+                and getattr(row, "uuid", None)
+            ),
+            None,
+        )
+        if match is not None:
+            if order_id is None:
+                return "review"
+            if (
+                order is not None
+                and order["status"] == "created"
+            ):
+                return "created"
+            try:
+                order_store.mark_created(
+                    order_id, match.uuid
+                )
+            except Exception as exc:
+                print(
+                    f"错误: 记录延迟创建订单失败: {exc}",
+                    file=sys.stderr,
+                )
+                return "review"
+            return "created"
+
+        elapsed = (clock() - start).total_seconds()
+        if elapsed >= seconds:
+            window_elapsed = True
+            break
+        if sleeps >= max_sleeps:
+            # 时钟没有前进（例如测试里的 no-op sleeper），
+            # 不能凭猜测认定窗口已结束，保持 review。
+            break
+        remaining = seconds - elapsed
+        sleeper(
+            min(RECONCILE_INTERVAL, remaining)
+            if remaining > 0
+            else 0
+        )
+        sleeps += 1
+
+    if not allow_not_created:
+        return "review"
+    if not window_elapsed:
+        return "review"
+    if order is None or order_id is None:
+        return "review"
+    if order["status"] == "not_created":
+        return "not_created"
+    try:
+        order_store.resolve_not_created(order_id)
+    except Exception as exc:
+        print(
+            f"错误: 标记订单未创建失败: {exc}",
+            file=sys.stderr,
+        )
+        return "review"
+    return "not_created"
+
+
+def _find_order_for_run(order_store, run):
+    order_id = getattr(run, "order_id", None)
+    if order_id is not None:
+        row = order_store.get(order_id)
+        if row is not None:
+            return row
+    instance_name = getattr(run, "instance_name", None)
+    if instance_name:
+        return next(
+            (
+                row
+                for row in order_store.all()
+                if row["instance_name"] == instance_name
+            ),
+            None,
+        )
+    return None
+
+
+def _paused_has_open_order(order_store, run) -> bool:
+    try:
+        order = _find_order_for_run(order_store, run)
+    except Exception:
+        # 台账读取失败时交给 resume_from_ledger 记录为 review。
+        return True
+    return (
+        order is not None
+        and order["status"]
+        in ("created", "submitting", "unknown")
+    )
 
 
 def resume_from_ledger(
