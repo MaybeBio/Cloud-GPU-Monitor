@@ -82,7 +82,11 @@ class DashboardService:
                         ),
                     )
                 return None
-            finished = _now_text(self._clock())
+            finished_at = self._clock()
+            finished = _now_text(finished_at)
+            snapshot = _merge_target_statuses(
+                previous, snapshot, self.config, finished, finished_at
+            )
             all_failed = (
                 snapshot.targets_total > 0
                 and snapshot.targets_ok == 0
@@ -163,9 +167,100 @@ class DashboardService:
                 self.refresh()
 
 
+def _merge_target_statuses(
+    previous, snapshot, config, finished, now
+):
+    previous_statuses = {}
+    if previous is not None:
+        for status in getattr(previous, "target_statuses", ()) or ():
+            previous_statuses[status.target] = status
+    threshold = max(2.0 * float(config.interval), 30.0)
+    merged = []
+    for status in getattr(snapshot, "target_statuses", ()) or ():
+        previous_status = previous_statuses.get(status.target)
+        if status.ok:
+            merged.append(
+                replace(
+                    status,
+                    last_success_at=finished,
+                    error_count=0,
+                    last_error=None,
+                    stale=_status_stale(
+                        True, finished, now, threshold
+                    ),
+                )
+            )
+        else:
+            last_success = (
+                previous_status.last_success_at
+                if previous_status is not None
+                else status.last_success_at
+            )
+            previous_errors = (
+                previous_status.error_count
+                if previous_status is not None
+                else 0
+            )
+            merged.append(
+                replace(
+                    status,
+                    last_success_at=last_success,
+                    error_count=previous_errors + 1,
+                    stale=_status_stale(
+                        False, last_success, now, threshold
+                    ),
+                )
+            )
+    return replace(snapshot, target_statuses=tuple(merged))
+
+
+def _status_stale(ok, last_success_at, now, threshold) -> bool:
+    if not ok:
+        return True
+    if not last_success_at:
+        return True
+    try:
+        success = datetime.fromisoformat(
+            str(last_success_at).replace("Z", "+00:00")
+        )
+    except ValueError:
+        return True
+    if success.tzinfo is None:
+        success = success.replace(tzinfo=timezone.utc)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    age = (now - success.astimezone(timezone.utc)).total_seconds()
+    return age > threshold
+
+
+def _status_dict(status):
+    if status is None:
+        return None
+    return {
+        "target": status.target,
+        "platform": status.platform,
+        "ok": status.ok,
+        "checked_at": status.checked_at,
+        "last_success_at": status.last_success_at,
+        "error_count": status.error_count,
+        "last_error": status.last_error,
+        "stale": status.stale,
+    }
+
+
+def _statuses_by_target(snapshot):
+    return {
+        status.target: status
+        for status in (
+            getattr(snapshot, "target_statuses", ()) or ()
+        )
+    }
+
+
 def snapshot_rows(snapshot) -> list:
     if snapshot is None:
         return []
+    statuses = _statuses_by_target(snapshot)
     rows = []
     for item in snapshot.items:
         offer = item.offer
@@ -185,6 +280,9 @@ def snapshot_rows(snapshot) -> list:
                 "url": offer.url,
                 "charge_type": offer.charge_type,
                 "extra": offer.extra or {},
+                "target_status": _status_dict(
+                    statuses.get(item.target)
+                ),
             }
         )
     return rows
@@ -198,11 +296,16 @@ def snapshot_payload(state: DashboardState) -> dict:
         checked_at = None
         targets_ok = 0
         targets_total = 0
+        target_statuses = []
     else:
+        statuses = _statuses_by_target(snapshot)
         offers = [
             {
                 **item.offer.to_dict(),
                 "target": item.target,
+                "target_status": _status_dict(
+                    statuses.get(item.target)
+                ),
             }
             for item in snapshot.items
         ]
@@ -217,12 +320,19 @@ def snapshot_payload(state: DashboardState) -> dict:
         checked_at = snapshot.checked_at
         targets_ok = snapshot.targets_ok
         targets_total = snapshot.targets_total
+        target_statuses = [
+            _status_dict(status)
+            for status in (
+                getattr(snapshot, "target_statuses", ()) or ()
+            )
+        ]
     return {
         "checked_at": checked_at,
         "targets_ok": targets_ok,
         "targets_total": targets_total,
         "offers": offers,
         "errors": errors,
+        "target_statuses": target_statuses,
         "last_error": state.last_error,
         "last_started_at": state.last_started_at,
         "last_finished_at": state.last_finished_at,

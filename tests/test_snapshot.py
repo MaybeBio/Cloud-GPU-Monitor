@@ -107,6 +107,31 @@ class SnapshotTests(unittest.TestCase):
     def clock(self):
         return lambda: datetime(2026, 12, 4, tzinfo=timezone.utc)
 
+    def test_collect_snapshot_records_target_status(self):
+        cfg = config([target("a", "mornai")])
+        snap = collect_snapshot(
+            cfg, adapters={"mornai": FakeMornAI([make_offer()])}
+        )
+        status = {s.target: s for s in snap.target_statuses}["a"]
+        self.assertTrue(status.ok)
+        self.assertEqual(status.error_count, 0)
+        self.assertIsNone(status.last_success_at)
+        self.assertIsNone(status.last_error)
+
+    def test_collect_snapshot_records_failed_target_status(self):
+        snap = collect_snapshot(
+            config([target("bad", "mornai")]),
+            adapters={"mornai": FakeMornAI(error=AdapterError("down"))},
+            clock=self.clock(),
+        )
+        status = {s.target: s for s in snap.target_statuses}["bad"]
+        self.assertFalse(status.ok)
+        self.assertEqual(status.error_count, 1)
+        self.assertIn("down", status.last_error)
+        self.assertEqual(
+            status.checked_at, "2026-12-04T00:00:00Z"
+        )
+
     def test_collects_and_sorts_by_price(self):
         mornai = FakeMornAI(
             [
