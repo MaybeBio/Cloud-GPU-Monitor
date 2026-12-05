@@ -1,11 +1,10 @@
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Optional
 
-from cloudgpu.errors import AdapterError
-from cloudgpu.jobs import build_jobs
+from cloudgpu.jobs import build_job_for_target
 from cloudgpu.models import GpuOffer, filter_offers
 
 
@@ -44,15 +43,6 @@ class Snapshot:
     target_statuses: tuple = ()
 
 
-class _NullNotifier:
-    def send(self, event) -> None:
-        pass
-
-
-def _null_builder(names):
-    return _NullNotifier()
-
-
 def collect_snapshot(
     config,
     *,
@@ -78,17 +68,17 @@ def collect_snapshot(
     statuses = []
     seen = set()
     targets_ok = 0
+    adapters = dict(adapters or {})
 
     for target in targets:
-        single = replace(config, targets=(target,))
         try:
-            jobs = build_jobs(
-                single,
+            job = build_job_for_target(
+                target,
+                config,
                 adapters=adapters,
-                notifier_builder=_null_builder,
+                notifier=None,
                 env=env,
             )
-            job = jobs[0]
             target_offers = []
             for kind in job.kinds:
                 fetched = job.fetch_offers(kind)
@@ -99,7 +89,7 @@ def collect_snapshot(
                         job.min_free,
                     )
                 )
-        except (AdapterError, ValueError) as exc:
+        except Exception as exc:
             errors.append(
                 SnapshotError(
                     target=target.name,

@@ -594,7 +594,8 @@ def run_watch_jobs(
                     try:
                         offers.extend(job.fetch_offers(kind))
                         ok_kinds.append(kind)
-                    except (AdapterError, ValueError) as exc:
+                    except Exception as exc:
+                        # 单个 target 的任意查询异常都不能中断整批监控
                         failed_kinds.append(kind)
                         events.extend(
                             evaluate_failure(

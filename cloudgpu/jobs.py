@@ -1,13 +1,121 @@
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 from cloudgpu.adapters.autodl import AutoDLAdapter
 from cloudgpu.adapters.gongji import GongjiAdapter
 from cloudgpu.adapters.gpugeek import GPUGeekAdapter
 from cloudgpu.adapters.gpushare import GpuShareAdapter
 from cloudgpu.adapters.matpool import MatpoolAdapter
 from cloudgpu.adapters.mornai import MornAIAdapter
+from cloudgpu.errors import AdapterError
 from cloudgpu.notify import CompositeNotifier, build_notifiers
 from cloudgpu.watch import WatchJob, _credential_hint
+
+
+@dataclass
+class BrokenWatchJob:
+    """target 构造失败时保留的占位 job，查询时抛出原错误。"""
+
+    name: str
+    platform: str
+    kinds: tuple
+    gpu_patterns: tuple
+    min_free: int
+    error: Exception
+    reset_prefixes: tuple = ()
+    credential_hint: str = ""
+    notifier: object = None
+
+    def fetch_offers(self, kind):
+        raise self.error
+
+
+def _target_shape(target) -> tuple:
+    options = target.options
+    platform = target.platform
+    if platform == "mornai":
+        kind = options.get("kind", "cloud")
+        kinds = (
+            ("cloud", "container") if kind == "both" else (kind,)
+        )
+        gpu = tuple(options.get("gpu", ()))
+    elif platform == "autodl":
+        scope = options.get("scope", "region")
+        kinds = ("machine",) if scope == "machine" else ("region",)
+        gpu = tuple(options.get("gpu", ()))
+    else:
+        if platform == "gongji":
+            kinds = ("region",)
+        elif platform == "gpugeek":
+            kinds = ("cloud",)
+        else:
+            kinds = ("machine",)
+        gpu_value = options.get("gpu")
+        gpu = (gpu_value,) if gpu_value else ()
+    return kinds, gpu, options.get("min_free", 1)
+
+
+def _adapter_for(platform, config, adapters, env):
+    if platform in adapters:
+        return adapters[platform]
+    token_file = config.platforms.get(platform, {}).get("token_file")
+    if platform == "mornai":
+        adapters[platform] = MornAIAdapter()
+    elif platform == "autodl":
+        adapters[platform] = AutoDLAdapter(
+            token_file=token_file, env=env
+        )
+    elif platform == "gpushare":
+        adapters[platform] = GpuShareAdapter(
+            token_file=token_file, env=env
+        )
+    elif platform == "matpool":
+        adapters[platform] = MatpoolAdapter()
+    elif platform == "gpugeek":
+        adapters[platform] = GPUGeekAdapter()
+    else:
+        adapters[platform] = GongjiAdapter(
+            token_file=token_file, env=env
+        )
+    return adapters[platform]
+
+
+def build_job_for_target(
+    target,
+    config,
+    *,
+    adapters=None,
+    notifier=None,
+    env=None,
+):
+    """为单个 target 构造 job，构造失败返回 BrokenWatchJob。"""
+    adapters = {} if adapters is None else adapters
+    platform = target.platform
+    token_file = config.platforms.get(platform, {}).get(
+        "token_file"
+    )
+    hint = _credential_hint(platform, token_file=token_file)
+    kinds, gpu, min_free = (), (), 1
+    try:
+        kinds, gpu, min_free = _target_shape(target)
+        adapter = _adapter_for(platform, config, adapters, env)
+        return _build_job(target, adapter, notifier, token_file)
+    except AdapterError as exc:
+        error = exc
+    except Exception as exc:
+        error = AdapterError(f"{target.name} 构造失败: {exc}")
+        error.__cause__ = exc
+    return BrokenWatchJob(
+        name=target.name,
+        platform=platform,
+        kinds=kinds,
+        gpu_patterns=gpu,
+        min_free=min_free,
+        error=error,
+        credential_hint=hint,
+        notifier=notifier,
+    )
 
 
 def build_jobs(
@@ -19,36 +127,6 @@ def build_jobs(
     notify_override=None,
 ) -> list:
     adapters = dict(adapters or {})
-
-    def adapter_for(platform):
-        if platform not in adapters:
-            token_file = config.platforms.get(platform, {}).get(
-                "token_file"
-            )
-            if platform == "mornai":
-                adapters[platform] = MornAIAdapter()
-            elif platform == "autodl":
-                adapters[platform] = AutoDLAdapter(
-                    token_file=token_file, env=env
-                )
-            elif platform == "gpushare":
-                adapters[platform] = GpuShareAdapter(
-                    token_file=token_file, env=env
-                )
-            elif platform == "matpool":
-                adapters[platform] = MatpoolAdapter()
-            elif platform == "gpugeek":
-                adapters[platform] = GPUGeekAdapter()
-            else:
-                adapters[platform] = GongjiAdapter(
-                    token_file=token_file, env=env
-                )
-        return adapters[platform]
-
-    for platform in {target.platform for target in config.targets}:
-        adapter = adapter_for(platform)
-        if hasattr(adapter, "require_token"):
-            adapter.require_token()
 
     if notifier_builder is None:
 
@@ -73,31 +151,30 @@ def build_jobs(
             else (target.notify or config.notify)
         )
         notifier = notifier_for(names)
-        adapter = adapter_for(target.platform)
-        token_file = config.platforms.get(
-            target.platform, {}
-        ).get("token_file")
-
-        if target.platform == "mornai":
-            job = _mornai_job(target, adapter, notifier)
-        elif target.platform == "autodl":
-            job = _autodl_job(
-                target, adapter, notifier, token_file
+        jobs.append(
+            build_job_for_target(
+                target,
+                config,
+                adapters=adapters,
+                notifier=notifier,
+                env=env,
             )
-        elif target.platform == "gongji":
-            job = _gongji_job(
-                target, adapter, notifier, token_file
-            )
-        elif target.platform == "matpool":
-            job = _matpool_job(target, adapter, notifier)
-        elif target.platform == "gpugeek":
-            job = _gpugeek_job(target, adapter, notifier)
-        else:
-            job = _gpushare_job(
-                target, adapter, notifier, token_file
-            )
-        jobs.append(job)
+        )
     return jobs
+
+
+def _build_job(target, adapter, notifier, token_file) -> WatchJob:
+    if target.platform == "mornai":
+        return _mornai_job(target, adapter, notifier)
+    if target.platform == "autodl":
+        return _autodl_job(target, adapter, notifier, token_file)
+    if target.platform == "gongji":
+        return _gongji_job(target, adapter, notifier, token_file)
+    if target.platform == "matpool":
+        return _matpool_job(target, adapter, notifier)
+    if target.platform == "gpugeek":
+        return _gpugeek_job(target, adapter, notifier)
+    return _gpushare_job(target, adapter, notifier, token_file)
 
 
 def _mornai_job(target, adapter, notifier) -> WatchJob:
