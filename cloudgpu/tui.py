@@ -398,7 +398,7 @@ def _header_lines(state, view, config_path):
     expiry = state.autodl_expiry or ()
     if expiry:
         extra += f"   到期 {len(expiry)}"
-    elif state.autodl_error:
+    if state.autodl_error:
         extra += "   余额未知"
     return [
         (f" cloudgpu  {config_path}", "title"),

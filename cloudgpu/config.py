@@ -505,9 +505,9 @@ def _str_list(value, field: str) -> tuple:
     for item in value:
         if not isinstance(item, str) or not item.strip():
             raise ConfigError(f"{field} 包含非空字符串")
-        value = item.strip()
-        if value not in result:
-            result.append(value)
+        text = item.strip()
+        if text not in result:
+            result.append(text)
     return tuple(result)
 
 
