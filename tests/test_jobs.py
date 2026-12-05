@@ -249,6 +249,14 @@ class BuildJobsTests(unittest.TestCase):
         )
         return jobs, built
 
+    def test_alert_false_uses_no_notifier(self):
+        jobs = build_jobs(
+            config([target("a", "mornai", alert=False)]),
+            adapters={"mornai": FakeMornAI()},
+            notifier_builder=lambda names: RecordingNotifier(names),
+        )
+        self.assertIsNone(jobs[0].notifier)
+
     def test_builds_four_jobs(self):
         auto = FakeAutoDL()
         gs = FakeGpuShare()

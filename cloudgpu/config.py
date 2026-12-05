@@ -31,7 +31,9 @@ TOP_LEVEL_KEYS = {
     "platforms",
     "targets",
 }
-COMMON_TARGET_KEYS = {"name", "platform", "notify", "min_free", "machine"}
+COMMON_TARGET_KEYS = {
+    "name", "platform", "notify", "min_free", "machine", "alert"
+}
 CREDENTIAL_KEYS = {
     "token",
     "password",
@@ -196,6 +198,9 @@ def _parse_target(item, index: int, platforms: dict) -> TargetConfig:
     notify = None
     if "notify" in item:
         notify = _notify(item["notify"], f"{label}.notify")
+    alert = item.get("alert", True)
+    if not isinstance(alert, bool):
+        raise ConfigError(f"{label}.alert 必须是布尔值")
 
     machine = _str_list(item.get("machine"), f"{label}.machine")
 
@@ -368,6 +373,7 @@ def _parse_target(item, index: int, platforms: dict) -> TargetConfig:
             "min_cuda": min_cuda,
         }
 
+    options["alert"] = alert
     return TargetConfig(
         name=name,
         platform=platform,

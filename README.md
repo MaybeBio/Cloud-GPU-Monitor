@@ -219,6 +219,29 @@ cloudgpu watch --platform gpugeek --kind bms --gpu RTX-4090-24G
 - 共绩当前只有 4090 / 4090-48G / 5090 / 910B3；用 `4090 x` 匹配 24G 4090，避免和 `4090-48G` 重复。
 - 3090Ti、A100-32G、5090D 在六个平台当前都没有精确匹配；A100 是 40G/64G/80G。
 
+### 浏览模式：宽 target + Web 多选
+
+默认只抓取配置里的 target，不会隐式抓全市场。如果只想浏览全市场，用 [`config.broad.example.json`](config.broad.example.json)：
+
+```bash
+cloudgpu web --config config.broad.example.json
+```
+
+这份配置为每个平台放了一个宽 target：
+
+- `gpu: []`：不按型号过滤，抓取该平台当前可见型号
+- `alert: false`：只用于展示，不发送有卡通知
+
+Web 顶部新增三个多选筛选：
+
+- **平台**：AutoDL / 恒源云 / 晨涧云 / 共绩 / 矩池云 / GPUGeek
+- **型号**：当前快照里出现的型号
+- **地区**：当前快照里出现的地区
+
+多选之间是“同类 OR、跨类 AND”：例如平台选 AutoDL + 矩池云，型号同时勾选 `RTX 4090` 和 `NVIDIA GeForce RTX 4090`，表示这两家的 4090。TUI 保持原有单条件筛选，不做多选。
+
+宽 target 会抓取更多数据，请求量比精确 target 高；如果只是等特定型号，继续用 `config.gpu.example.json` 这种精确 target。
+
 常用字段：
 
 | 字段 | 说明 |

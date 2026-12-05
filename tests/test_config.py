@@ -762,3 +762,32 @@ class ExampleConfigTests(unittest.TestCase):
         names = {target.name for target in cfg.targets}
         self.assertIn("autodl-3090-5090-4090", names)
         self.assertIn("gpugeek-bms-3090-4090-5090", names)
+
+    def test_broad_example_loads_and_disables_alerts(self):
+        path = Path(__file__).resolve().parents[1] / "config.broad.example.json"
+        cfg = load_config(path)
+        self.assertTrue(cfg.targets)
+        self.assertTrue(all(
+            target.options["alert"] is False
+            for target in cfg.targets
+        ))
+
+
+class AlertFlagConfigTests(unittest.TestCase):
+    def test_alert_defaults_true_and_can_disable(self):
+        data = base_config()
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = load_config(write_config(tmp, data))
+        self.assertTrue(cfg.targets[0].options["alert"])
+        data = base_config()
+        data["targets"][0]["alert"] = False
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = load_config(write_config(tmp, data))
+        self.assertFalse(cfg.targets[0].options["alert"])
+
+    def test_alert_must_be_bool(self):
+        data = base_config()
+        data["targets"][0]["alert"] = "no"
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(ConfigError):
+                load_config(write_config(tmp, data))

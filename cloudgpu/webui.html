@@ -85,6 +85,27 @@
   }
   .field { display: flex; flex-direction: column; gap: 3px; }
   .field label { color: var(--muted); font-size: 11px; }
+  .multi { position: relative; }
+  .multi-toggle {
+    background: var(--panel); color: var(--text);
+    border: 1px solid var(--line); border-radius: 7px;
+    padding: 6px 8px; font: inherit; text-align: left;
+    min-width: 110px; cursor: pointer;
+  }
+  .multi-toggle::after { content: " ▾"; color: var(--muted); }
+  .multi-menu {
+    position: absolute; top: 100%; left: 0; z-index: 20;
+    margin-top: 4px; background: var(--panel);
+    border: 1px solid var(--line); border-radius: 9px;
+    padding: 7px; min-width: 190px; max-height: 240px;
+    overflow: auto; display: grid; gap: 5px;
+    box-shadow: 0 10px 24px #0006;
+  }
+  .multi-menu[hidden] { display: none; }
+  .multi-menu label {
+    display: flex; align-items: center; gap: 7px;
+    color: var(--text); font-size: 12px; white-space: nowrap;
+  }
   input, select {
     background: var(--panel);
     color: var(--text);
@@ -204,8 +225,20 @@
   <div class="target-health" id="target-health"></div>
   <div class="cards" id="cards"></div>
   <div class="filters">
-    <div class="field"><label for="platform-filter">平台</label>
-      <select id="platform-filter"><option value="">全部</option></select>
+    <div class="field multi">
+      <label>平台</label>
+      <button type="button" class="multi-toggle" id="platform-toggle">全部平台</button>
+      <div class="multi-menu" id="platform-filter" hidden></div>
+    </div>
+    <div class="field multi">
+      <label>型号</label>
+      <button type="button" class="multi-toggle" id="model-toggle">全部型号</button>
+      <div class="multi-menu" id="model-filter" hidden></div>
+    </div>
+    <div class="field multi">
+      <label>地区</label>
+      <button type="button" class="multi-toggle" id="region-toggle">全部地区</button>
+      <div class="multi-menu" id="region-filter" hidden></div>
     </div>
     <div class="field"><label for="target-filter">Target</label>
       <select id="target-filter"><option value="">全部</option></select>
@@ -396,7 +429,9 @@ function store() {
 }
 function save() {
   prefs = {
-    platform: document.getElementById("platform-filter").value,
+    platform: selectedValues("platform-filter"),
+    model: selectedValues("model-filter"),
+    region: selectedValues("region-filter"),
     target: document.getElementById("target-filter").value,
     search: document.getElementById("search-input").value,
     minFree: document.getElementById("min-free").value,
@@ -410,6 +445,9 @@ function save() {
 }
 function restore() {
   prefs = store();
+  prefs.platform = prefsList(prefs.platform);
+  prefs.model = prefsList(prefs.model);
+  prefs.region = prefsList(prefs.region);
   const fields = {
     search: "search-input", minFree: "min-free",
     maxPrice: "max-price", sort: "sort-select",
@@ -422,6 +460,34 @@ function restore() {
       document.getElementById(id).value = prefs[key];
     }
   });
+}
+function prefsList(value) {
+  if (Array.isArray(value)) return value.map(String);
+  if (value === undefined || value === null || value === "") return [];
+  return [String(value)];
+}
+function selectedValues(id) {
+  return [...document.querySelectorAll(
+    `#${id} input[type="checkbox"]:checked`
+  )].map(el => el.value);
+}
+function updateMultiSummary(id, label) {
+  const values = selectedValues(id);
+  const button = document.getElementById(
+    id.replace("-filter", "-toggle")
+  );
+  if (!button) return;
+  button.textContent = values.length
+    ? `${label} ${values.length} 项`
+    : `全部${label}`;
+}
+function buildMulti(id, values, selected, label) {
+  const menu = document.getElementById(id);
+  const picked = new Set(prefsList(selected));
+  menu.innerHTML = values.length
+    ? values.map(v => `<label><input type="checkbox" value="${esc(v)}" ${picked.has(v) ? "checked" : ""}> ${esc(v)}</label>`).join("")
+    : '<span class="muted" style="font-size:12px">无</span>';
+  updateMultiSummary(id, label);
 }
 function options(id, values, selected) {
   const el = document.getElementById(id);
@@ -441,14 +507,18 @@ function statusInfo(data) {
   return {text: "正常", cls: "ok"};
 }
 function filtered(offers) {
-  const platform = document.getElementById("platform-filter").value;
+  const platforms = selectedValues("platform-filter");
+  const models = selectedValues("model-filter");
+  const regions = selectedValues("region-filter");
   const target = document.getElementById("target-filter").value;
   const search = document.getElementById("search-input").value.trim().toLowerCase();
   const minFree = Number(document.getElementById("min-free").value || 0);
   const maxPriceRaw = document.getElementById("max-price").value;
   const maxPrice = maxPriceRaw === "" ? null : Number(maxPriceRaw);
   let rows = offers.filter(o =>
-    (!platform || o.platform === platform) &&
+    (!platforms.length || platforms.includes(o.platform)) &&
+    (!models.length || models.includes(o.gpu_model)) &&
+    (!regions.length || regions.includes(o.region || "未标注")) &&
     (!target || o.target === target) &&
     (!search || `${o.gpu_model} ${o.display_name || ""} ${o.region || ""}`.toLowerCase().includes(search)) &&
     (o.free >= minFree) &&
@@ -485,20 +555,25 @@ function render(data) {
   const errors = data.errors || [];
   const ok = data.targets_ok || 0;
   const total = data.targets_total || 0;
-  const selectedPlatform = prefs.platform !== undefined
-    ? prefs.platform
-    : document.getElementById("platform-filter").value;
   const selectedTarget = prefs.target !== undefined
     ? prefs.target
     : document.getElementById("target-filter").value;
 
-  options("platform-filter",
+  buildMulti("platform-filter",
     [...new Set(offers.map(o => o.platform))].sort(),
-    selectedPlatform);
+    prefs.platform, "平台");
+  buildMulti("model-filter",
+    [...new Set(offers.map(o => o.gpu_model))].sort(),
+    prefs.model, "型号");
+  buildMulti("region-filter",
+    [...new Set(offers.map(o => o.region || "未标注"))].sort(),
+    prefs.region, "地区");
   options("target-filter",
     [...new Set(offers.map(o => o.target))].sort(),
     selectedTarget);
-  prefs.platform = document.getElementById("platform-filter").value;
+  prefs.platform = selectedValues("platform-filter");
+  prefs.model = selectedValues("model-filter");
+  prefs.region = selectedValues("region-filter");
   prefs.target = document.getElementById("target-filter").value;
 
   const status = statusInfo(data);
@@ -646,8 +721,24 @@ async function load() {
       `<div class="refresh-error">无法读取数据: ${esc(err.message)}</div>`;
   }
 }
-["platform-filter", "target-filter", "search-input", "min-free", "max-price", "sort-select"]
+["target-filter", "search-input", "min-free", "max-price", "sort-select"]
   .forEach(id => document.getElementById(id).addEventListener("input", apply));
+["platform-filter", "model-filter", "region-filter"]
+  .forEach(id => document.getElementById(id).addEventListener("change", apply));
+["platform-toggle", "model-toggle", "region-toggle"].forEach(id => {
+  document.getElementById(id).addEventListener("click", event => {
+    event.stopPropagation();
+    const menu = document.getElementById(id.replace("-toggle", "-filter"));
+    const open = !menu.hidden;
+    document.querySelectorAll(".multi-menu").forEach(el => el.hidden = true);
+    menu.hidden = open;
+  });
+});
+document.addEventListener("click", event => {
+  if (!event.target.closest(".multi")) {
+    document.querySelectorAll(".multi-menu").forEach(el => el.hidden = true);
+  }
+});
 document.getElementById("offers-body").addEventListener("click", event => {
   const row = event.target.closest("tr[data-index]");
   if (!row) return;

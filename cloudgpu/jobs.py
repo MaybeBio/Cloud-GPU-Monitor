@@ -195,14 +195,17 @@ def build_jobs(
             if notify_override is not None
             else (target.notify or config.notify)
         )
-        try:
-            notifier = notifier_for(names)
-        except Exception as exc:
-            # 单个 target 的通知渠道缺失不能拖垮整个 watch。
-            jobs.append(
-                _broken_job_for_target(target, config, exc)
-            )
-            continue
+        if not target.options.get("alert", True):
+            notifier = None
+        else:
+            try:
+                notifier = notifier_for(names)
+            except Exception as exc:
+                # 单个 target 的通知渠道缺失不能拖垮整个 watch。
+                jobs.append(
+                    _broken_job_for_target(target, config, exc)
+                )
+                continue
         jobs.append(
             build_job_for_target(
                 target,

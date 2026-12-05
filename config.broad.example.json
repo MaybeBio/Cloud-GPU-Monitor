@@ -1,0 +1,59 @@
+{
+  "interval": 30,
+  "jitter": 5,
+  "state_file": "~/.cloudgpu/state.json",
+  "notify": ["terminal"],
+  "platforms": {
+    "autodl": {"token_file": "~/.cloudgpu/autodl.token"},
+    "gpushare": {"token_file": "~/.cloudgpu/gpushare.token"},
+    "gongji": {"token_file": "~/.cloudgpu/gongji.token"}
+  },
+  "targets": [
+    {
+      "name": "autodl-all-regions",
+      "platform": "autodl",
+      "scope": "region",
+      "gpu": [],
+      "alert": false
+    },
+    {
+      "name": "gpushare-all",
+      "platform": "gpushare",
+      "gpu": [],
+      "alert": false
+    },
+    {
+      "name": "gongji-all",
+      "platform": "gongji",
+      "gpu": [],
+      "alert": false
+    },
+    {
+      "name": "matpool-all",
+      "platform": "matpool",
+      "gpu": [],
+      "alert": false
+    },
+    {
+      "name": "gpugeek-cloud-all",
+      "platform": "gpugeek",
+      "kind": "cloud",
+      "gpu": [],
+      "alert": false
+    },
+    {
+      "name": "gpugeek-bms-all",
+      "platform": "gpugeek",
+      "kind": "bms",
+      "gpu": [],
+      "alert": false
+    },
+    {
+      "name": "mornai-all",
+      "platform": "mornai",
+      "kind": "both",
+      "gpu": [],
+      "alert": false
+    }
+  ]
+}
