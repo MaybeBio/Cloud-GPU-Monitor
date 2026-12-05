@@ -13,13 +13,19 @@
     {
       "name": "matpool-4090",
       "platform": "matpool",
-      "gpu": "4090"
+      "gpu": ["4090", "A100"]
     },
     {
-      "name": "gpugeek-a100",
+      "name": "gpugeek-cloud",
       "platform": "gpugeek",
       "gpu": "A100",
       "region": "西北"
+    },
+    {
+      "name": "gpugeek-bms",
+      "platform": "gpugeek",
+      "kind": "bms",
+      "gpu": "RTX-4090-24G"
     }
   ]
 }

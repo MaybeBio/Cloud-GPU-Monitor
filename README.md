@@ -4,6 +4,16 @@
 
 提供 Linux 命令行、Linux 终端面板、Linux 网页面板和 Windows 桌面程序。
 
+主要能力：
+
+- 六平台只读库存监控：AutoDL、恒源云、晨涧云、共绩算力、矩池云、GPUGeek
+- 统一 target 配置：多型号、地区、同机空闲数、价格/显存/内存/CUDA 上限、指定机器
+- 边沿触发告警：无卡到有卡通知一次，状态落盘，失败关闭
+- 逐 target 健康状态：最后成功时间、错误次数、数据过期
+- Linux TUI / Web 详情：按量、包日、包周、包月价格和平台特有字段
+- GPUGeek BMS 整机月租库存，月价只在 MONTH 列和详情展示
+- AutoDL 实验性受控抢卡，默认 plan/shadow；AutoDL 停止/开机/余额命令，默认 dry-run
+
 ## 安装
 
 从 PyPI 安装：
@@ -63,16 +73,37 @@ cp config.example.json ~/.cloudgpu/config.json
   },
   "targets": [
     {"name": "mornai-4090", "platform": "mornai", "gpu": ["4090"]},
-    {"name": "autodl-4090", "platform": "autodl", "scope": "machine", "region": "西北B区", "gpu": "RTX 4090"},
-    {"name": "gpushare-4090", "platform": "gpushare", "gpu": "4090"},
+    {"name": "autodl-4090", "platform": "autodl", "scope": "machine", "region": "西北B区", "gpu": ["RTX 4090", "RTX 4090D"]},
+    {"name": "gpushare-4090", "platform": "gpushare", "gpu": ["4090", "A100"]},
     {"name": "gongji-4090", "platform": "gongji", "gpu": "4090"},
     {"name": "matpool-4090", "platform": "matpool", "gpu": "4090"},
-    {"name": "gpugeek-a100", "platform": "gpugeek", "gpu": "A100", "region": "西北"}
+    {"name": "gpugeek-cloud", "platform": "gpugeek", "gpu": "A100", "region": "西北"},
+    {"name": "gpugeek-bms", "platform": "gpugeek", "kind": "bms", "gpu": "RTX-4090-24G"}
   ]
 }
 ```
 
-AutoDL 的地区级接口只返回空闲/总数，不返回价格和机器详情。要看价格、包日/包周/包月方案和完整机器信息，AutoDL target 用 `scope: "machine"`，并指定一个地区和精确型号；多个型号/地区就配多个 target。
+`gpu` 可以写字符串或数组。AutoDL 地区级接口只返回空闲/总数，不返回价格和机器详情；要看价格、包日/包周/包月方案和完整机器信息，AutoDL target 用 `scope: "machine"`，指定一个地区，可以写多个型号。其他平台同样支持多型号，watch 会按型号分别查询后合并。
+
+GPUGeek 的 `kind` 可选 `cloud`（默认）、`bms`、`both`。BMS 是整机月租库存，接口只返回可用数和整机月价，因此 `total` 为空、`HOUR/DAY/WEEK` 显示 `-`，`MONTH` 显示整机月价。BMS 价格筛选按整机月价解释。
+
+AutoDL 抢卡配置要求恰好一个 region 和一个 gpu 型号：
+
+```json
+{
+  "name": "autodl-grab",
+  "platform": "autodl",
+  "scope": "machine",
+  "region": "西北B区",
+  "gpu": "RTX 4090",
+  "grab": {
+    "image": "base-image-...",
+    "count": 1,
+    "max_hourly": 3.0,
+    "max_attempts": 10
+  }
+}
+```
 
 token 只放在本机，文件权限设为 600：
 
@@ -118,6 +149,7 @@ cloudgpu tui --config ~/.cloudgpu/config.json \
 | `r` | 立即刷新 |
 | `p` | 暂停/恢复自动刷新 |
 | `s` | 切换排序 |
+| `1` `2` `3` `4` | 按按量/包日/包周/包月升序排序 |
 | `/` | 搜索型号或地区 |
 | `f` | 切换平台筛选 |
 | `t` | 切换 target 筛选 |
@@ -187,6 +219,46 @@ cloudgpu matpool machines --gpu 4090
 cloudgpu gpugeek offers --min-free 0
 ```
 
+### AutoDL 抢卡实验功能
+
+AutoDL 抢卡默认只做计划，`--shadow` 持续观察，`--execute` 才会真实下单。必须给价格上限，并给尝试次数或截止时间。
+
+```bash
+# 只检查一次候选，不写订单
+cloudgpu grab --config ~/.cloudgpu/config.json --target autodl-grab
+
+# 持续观察，不消耗下单次数
+cloudgpu grab --config ~/.cloudgpu/config.json --target autodl-grab --shadow
+
+# 受控实单
+cloudgpu grab --config ~/.cloudgpu/config.json --target autodl-grab \
+  --execute --max-hourly 3.0 --max-attempts 10
+```
+
+结果不明时进入 `review`，不会自动重试；先运行 `cloudgpu autodl orders --reconcile`。`success` 是终态，重跑不会再次下单。确实需要清理本地抢卡状态时用：
+
+```bash
+cloudgpu grab reset --config ~/.cloudgpu/config.json --target autodl-grab
+```
+
+只要存在同名/同订单号的订单记录，reset 就会拒绝，绝不删除订单。
+
+### AutoDL 实例管理
+
+停止和开机默认 dry-run，必须显式 `--execute`。不提供释放命令，释放仍在控制台手工操作。
+
+```bash
+cloudgpu autodl stop <实例UUID>
+cloudgpu autodl stop <实例UUID> --execute
+cloudgpu autodl start <实例UUID>
+cloudgpu autodl start <实例UUID> --execute
+cloudgpu autodl instances
+cloudgpu autodl balance
+cloudgpu autodl balance --min 20
+```
+
+`balance` 显示现金余额和代金券；`--min` 低于阈值返回 3，适合 cron。工具不充值、不保存支付信息。`instances` 在平台返回到期时间时显示，否则为 `-`。
+
 ### 下单和实例
 
 AutoDL 和共绩默认只做 dry-run，加 `--execute` 才会真实创建。执行时必须给价格上限。
@@ -210,6 +282,7 @@ cloudgpu gongji ttl sweep --execute
 ## 安全
 
 - 监控、TUI、Web、Windows 桌面都只读，不会下单或停止实例。
+- AutoDL 抢卡是实验功能，默认不用；只在 AutoDL、已有余额、显式 `--execute` 时工作。不充值、不保存支付信息、不自动释放。
 - 下单默认 dry-run，执行需要 `--execute` 和 `--max-hourly`。
 - 提交前会重新检查库存、价格和镜像兼容性。结果不明会记 `unknown`，不自动重试。
 - 有未解决订单或 pending 时，新的下单会被拒绝，先运行 `--reconcile`。
