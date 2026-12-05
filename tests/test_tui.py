@@ -15,7 +15,9 @@ from cloudgpu.snapshot import Snapshot, SnapshotError, SnapshotItem
 from cloudgpu.tui import (
     TuiView,
     display_width,
+    move_selection,
     pad_cells,
+    render_screen,
     render_tui,
     run_tui,
     should_dismiss_help,
@@ -308,12 +310,44 @@ class ViewTests(unittest.TestCase):
     def test_visible_rows_clamps(self):
         from cloudgpu.tui import visible_rows
 
-        view = TuiView(scroll=10)
+        view = TuiView(scroll=10, selected=2)
         window, start, total = visible_rows(rows(), view, 2)
         self.assertEqual(total, 3)
         self.assertEqual(start, 1)
         self.assertEqual(len(window), 2)
         self.assertEqual(view.scroll, 1)
+
+    def test_two_pane_detail(self):
+        lines = render_screen(
+            state(),
+            width=130,
+            height=24,
+            config_path="x",
+        )
+        text = "\n".join(lines.lines)
+        self.assertIn("选中详情", text)
+        self.assertIn("Target", text)
+        self.assertIn("价格/时", text)
+
+    def test_move_selection_scrolls(self):
+        items = tuple(
+            SnapshotItem(
+                f"t{i}",
+                make_offer(price=float(i + 1), free=1),
+            )
+            for i in range(10)
+        )
+        snap = Snapshot(items, (), "t", 1, 1)
+        view = TuiView()
+        from cloudgpu.dashboard import snapshot_rows
+
+        rows = snapshot_rows(snap)
+        move_selection(rows, view, 6, 5)
+        self.assertEqual(view.selected, 6)
+        self.assertEqual(view.scroll, 2)
+        move_selection(rows, view, 100, 5)
+        self.assertEqual(view.selected, 9)
+        self.assertEqual(view.scroll, 5)
 
     def test_help_overlay(self):
         lines = render_tui(
@@ -334,7 +368,7 @@ class ViewTests(unittest.TestCase):
             for i in range(10)
         )
         snap = Snapshot(items, (), "t", 1, 1)
-        view = TuiView(sort="price-asc", scroll=2)
+        view = TuiView(sort="price-asc", selected=6)
         lines = render_tui(
             DashboardState(snap, None, "a", "b", False),
             view,

@@ -181,6 +181,10 @@ def snapshot_rows(snapshot) -> list:
                 "price_per_hour": offer.price_per_hour,
                 "gpu_memory_gb": offer.gpu_memory_gb,
                 "machine_id": offer.machine_id,
+                "description": offer.description,
+                "url": offer.url,
+                "charge_type": offer.charge_type,
+                "extra": offer.extra or {},
             }
         )
     return rows

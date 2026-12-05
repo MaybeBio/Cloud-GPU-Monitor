@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import threading
 import unicodedata
+import webbrowser
 from dataclasses import dataclass
 
 from cloudgpu.dashboard import (
@@ -12,6 +13,11 @@ from cloudgpu.dashboard import (
 )
 
 SORTS = ("price-asc", "price-desc", "free-desc", "target")
+TWO_PANE_MIN_WIDTH = 118
+LEFT_PANE_WIDTH = 90
+HEADER_HEIGHT = 4
+TABLE_HEADER_HEIGHT = 2
+FOOTER_HEIGHT = 1
 
 
 @dataclass
@@ -23,7 +29,18 @@ class TuiView:
     max_price: object = None
     sort: str = "price-asc"
     scroll: int = 0
+    selected: int = 0
     help: bool = False
+
+
+@dataclass
+class Screen:
+    lines: list
+    styles: list
+    table_top: int = 0
+    visible_start: int = 0
+    visible_count: int = 0
+    selected_line: object = None
 
 
 def cell_width(char: str) -> int:
@@ -135,19 +152,45 @@ def sort_rows(rows, key: str) -> list:
     return result
 
 
+def current_rows(state, view: TuiView) -> list:
+    if state.snapshot is None:
+        return []
+    return sort_rows(
+        filter_rows(snapshot_rows(state.snapshot), view),
+        view.sort,
+    )
+
+
 def visible_rows(rows, view: TuiView, height: int):
     total = len(rows)
     height = max(1, height)
+    if total:
+        view.selected = min(
+            max(0, view.selected), total - 1
+        )
+    else:
+        view.selected = 0
+    if view.selected < view.scroll:
+        view.scroll = view.selected
+    elif view.selected >= view.scroll + height:
+        view.scroll = view.selected - height + 1
     max_scroll = max(0, total - height)
-    scroll = min(max(0, view.scroll), max_scroll)
-    view.scroll = scroll
-    return rows[scroll : scroll + height], scroll, total
+    view.scroll = min(max(0, view.scroll), max_scroll)
+    return (
+        rows[view.scroll : view.scroll + height],
+        view.scroll,
+        total,
+    )
 
 
 def table_height(height: int, state) -> int:
     snapshot = state.snapshot
     errors = len(snapshot.errors) if snapshot else 0
-    reserved = 4 + 2 + 1
+    reserved = (
+        HEADER_HEIGHT
+        + TABLE_HEADER_HEIGHT
+        + FOOTER_HEIGHT
+    )
     if errors:
         reserved += 2 + min(3, errors)
     if state.last_error:
@@ -155,85 +198,203 @@ def table_height(height: int, state) -> int:
     return max(1, height - reserved)
 
 
+def move_selection(rows, view: TuiView, delta: int, height: int) -> None:
+    total = len(rows)
+    if not total:
+        view.selected = 0
+        view.scroll = 0
+        return
+    view.selected = min(
+        max(0, view.selected + delta), total - 1
+    )
+    visible_rows(rows, view, height)
+
+
+def selected_row(rows, view: TuiView):
+    if not rows:
+        return None
+    index = min(max(0, view.selected), len(rows) - 1)
+    return rows[index]
+
+
+def render_screen(
+    state, view=None, *, width, height, config_path
+) -> Screen:
+    view = view or TuiView()
+    width = max(20, width)
+    snapshot = state.snapshot
+    rows = current_rows(state, view)
+    header = _header_lines(state, view, config_path)
+    data_height = table_height(height, state)
+
+    if view.help:
+        footer = _footer_line(
+            state, view, rows, data_height
+        )
+        body = [
+            (line, "help") for line in _help_lines()
+        ]
+        lines = [
+            (text, style) for text, style in header
+        ] + [("", "blank")] + body + [(footer, "footer")]
+        return _screen(lines, width, height)
+
+    two_pane = (
+        width >= TWO_PANE_MIN_WIDTH
+        and height >= HEADER_HEIGHT + 8
+    )
+    left_width = LEFT_PANE_WIDTH if two_pane else width
+    right_width = (
+        width - left_width - 3 if two_pane else 0
+    )
+
+    window, start, total = visible_rows(
+        rows, view, data_height
+    )
+    footer = _footer_line(state, view, rows, data_height)
+    table = [
+        (_table_header(left_width), "table_header"),
+        ("─" * min(left_width, 120), "border"),
+    ]
+    if snapshot is None:
+        table.append(("等待第一次刷新...", "muted"))
+    elif not rows:
+        table.append(("没有符合条件的空闲资源", "muted"))
+    else:
+        for offset, row in enumerate(window):
+            index = start + offset
+            table.append(
+                (
+                    _row_line(
+                        row,
+                        left_width,
+                        selected=index == view.selected,
+                    ),
+                    "selected"
+                    if index == view.selected
+                    else "row",
+                )
+            )
+
+    selected = selected_row(rows, view)
+    if two_pane:
+        detail = _detail_lines(selected, right_width)
+        body = []
+        for index in range(max(len(table), len(detail))):
+            left = (
+                table[index]
+                if index < len(table)
+                else ("", "row")
+            )
+            right = (
+                detail[index]
+                if index < len(detail)
+                else ("", "detail")
+            )
+            style = (
+                "selected"
+                if left[1] == "selected"
+                else (
+                    "detail_title"
+                    if right[1] == "detail_title"
+                    else right[1]
+                    if right[1] in ("help", "error")
+                    else left[1]
+                )
+            )
+            body.append(
+                (
+                    pad_cells(left[0], left_width)
+                    + " │ "
+                    + pad_cells(right[0], right_width),
+                    style,
+                )
+            )
+    else:
+        body = table
+
+    lines = (
+        [(text, style) for text, style in header]
+        + body
+        + [(footer, "footer")]
+        + _error_lines(state)
+    )
+    selected_line = None
+    if window and not two_pane:
+        selected_line = (
+            len(header)
+            + TABLE_HEADER_HEIGHT
+            + (view.selected - start)
+        )
+    return _screen(
+        lines,
+        width,
+        height,
+        table_top=len(header) + TABLE_HEADER_HEIGHT,
+        visible_start=start,
+        visible_count=len(window),
+        selected_line=selected_line,
+    )
+
+
 def render_tui(
     state, view=None, *, width, height, config_path
 ) -> list:
-    view = view or TuiView()
-    if width < 20:
-        width = 20
+    return render_screen(
+        state,
+        view,
+        width=width,
+        height=height,
+        config_path=config_path,
+    ).lines
+
+
+def _header_lines(state, view, config_path):
     snapshot = state.snapshot
-    error_count = len(snapshot.errors) if snapshot else 0
     ok = snapshot.targets_ok if snapshot else 0
     total = snapshot.targets_total if snapshot else 0
+    errors = len(snapshot.errors) if snapshot else 0
     finished = state.last_finished_at or "-"
-    status = (
-        "已暂停" if state.paused
-        else "数据已过期" if state.stale
-        else ("刷新中" if state.refreshing else "")
-    )
-    lines = [
-        f"cloudgpu  {config_path}",
-        f"更新 {finished}  target {ok}/{total}  "
-        f"错误 {error_count}  {status}".rstrip(),
-        f"筛选 平台={view.platform or '-'} "
-        f"target={view.target or '-'} "
-        f"搜索={view.search or '-'} "
-        f"min={view.min_free} "
-        f"max={view.max_price if view.max_price is not None else '-'} "
-        f"排序={view.sort}",
-        "",
+    if state.paused:
+        status, style = "已暂停", "status_stale"
+    elif state.stale:
+        status, style = "数据已过期", "status_error"
+    elif state.refreshing:
+        status, style = "刷新中", "status"
+    elif not snapshot:
+        status, style = "等待数据", "status"
+    elif ok == 0 and total:
+        status, style = "监控失败", "status_error"
+    else:
+        status, style = "正常", "status"
+    return [
+        (f" cloudgpu  {config_path}", "title"),
+        (
+            f" 更新 {finished}   target {ok}/{total}   "
+            f"错误 {errors}   {status}",
+            style,
+        ),
+        (
+            " 筛选 "
+            f"平台={view.platform or '全部'}  "
+            f"target={view.target or '全部'}  "
+            f"搜索={view.search or '无'}  "
+            f"min={view.min_free}  "
+            f"max={view.max_price if view.max_price is not None else '-'}  "
+            f"排序={view.sort}",
+            "filter",
+        ),
+        ("", "blank"),
     ]
 
-    if view.help:
-        lines.extend(_help_lines())
-        return _finish(lines, width, height)
 
-    lines.extend(
-        [
-            _header_line(),
-            "-" * min(width, 90),
-        ]
-    )
-
-    if not snapshot:
-        lines.append("等待第一次刷新...")
-        lines.append("行 0/0")
-    else:
-        rows = sort_rows(
-            filter_rows(snapshot_rows(snapshot), view),
-            view.sort,
-        )
-        window, start, count = visible_rows(
-            rows, view, table_height(height, state)
-        )
-        if not rows:
-            lines.append("没有符合条件的空闲资源")
-        else:
-            lines.extend(_row_line(row) for row in window)
-        lines.append(
-            f"行 {start + 1 if window else 0}-"
-            f"{start + len(window)} / {count}"
-        )
-
-    if snapshot and snapshot.errors:
-        lines.append("")
-        lines.append("错误:")
-        lines.extend(
-            f"  {pad_cells(error.target, 16)} "
-            f"({error.platform}): {error.error}"
-            for error in snapshot.errors[:3]
-        )
-    if state.last_error:
-        lines.append("")
-        lines.append(f"刷新失败: {state.last_error}")
-    return _finish(lines, width, height)
-
-
-def _header_line() -> str:
+def _table_header(width: int) -> str:
+    gpu_width = _gpu_width(width)
     return (
-        f"{pad_cells('TARGET', 16)} "
+        "  "
+        f"{pad_cells('TARGET', 14)} "
         f"{pad_cells('PLATFORM', 10)} "
-        f"{pad_cells('GPU', 24)} "
+        f"{pad_cells('GPU', gpu_width)} "
         f"{pad_cells('REGION', 12)} "
         f"{pad_cells('FREE', 7, 'right')} "
         f"{pad_cells('PRICE', 8, 'right')} "
@@ -241,16 +402,22 @@ def _header_line() -> str:
     )
 
 
-def _row_line(row) -> str:
+def _gpu_width(width: int) -> int:
+    return max(10, width - 66)
+
+
+def _row_line(row, width: int, *, selected: bool) -> str:
     vram = (
         f"{row['gpu_memory_gb']}G"
         if row["gpu_memory_gb"] is not None
         else "-"
     )
+    marker = "> " if selected else "  "
     return (
-        f"{pad_cells(row['target'], 16)} "
+        marker
+        + f"{pad_cells(row['target'], 14)} "
         f"{pad_cells(row['platform'], 10)} "
-        f"{pad_cells(row['gpu_model'], 24)} "
+        f"{pad_cells(row['gpu_model'], _gpu_width(width))} "
         f"{pad_cells(row['region'] or '-', 12)} "
         f"{pad_cells(format_free(row['free'], row['total']), 7, 'right')} "
         f"{pad_cells(format_price(row['price_per_hour']), 8, 'right')} "
@@ -258,25 +425,153 @@ def _row_line(row) -> str:
     )
 
 
+def _detail_lines(row, width: int) -> list:
+    lines = [("选中详情", "detail_title")]
+    if row is None:
+        lines.append(("没有选中项", "muted"))
+        return lines
+    extra = row.get("extra") or {}
+    pairs = [
+        ("Target", row["target"]),
+        ("平台", row["platform"]),
+        ("类型", row.get("service_kind") or "-"),
+        ("型号", row["gpu_model"]),
+        ("地区", row["region"] or "-"),
+        ("空闲", format_free(row["free"], row["total"])),
+        ("价格/时", format_price(row["price_per_hour"])),
+        (
+            "显存",
+            f"{row['gpu_memory_gb']}G"
+            if row["gpu_memory_gb"] is not None
+            else "-",
+        ),
+        ("机器", row["machine_id"] or "-"),
+    ]
+    if extra.get("cpu_name"):
+        pairs.append(("CPU", str(extra["cpu_name"])))
+    if extra.get("cpu_core_num") is not None:
+        pairs.append(
+            ("CPU 核数", str(extra["cpu_core_num"]))
+        )
+    if extra.get("memory_gb") is not None:
+        pairs.append(
+            ("内存", f"{extra['memory_gb']}G")
+        )
+    if extra.get("ram_per_gpu_gb") is not None:
+        pairs.append(
+            ("每卡内存", f"{extra['ram_per_gpu_gb']}G")
+        )
+    if row.get("description"):
+        pairs.append(("说明", str(row["description"])))
+    for label, value in pairs:
+        lines.append(
+            (
+                f"{pad_cells(label, 9)} {pad_cells(value, width - 10)}",
+                "detail",
+            )
+        )
+    if row.get("url"):
+        lines.append(("", "detail"))
+        lines.append(("链接", "detail_title"))
+        lines.append(
+            (truncate_cells(row["url"], width), "detail")
+        )
+    return lines
+
+
+def _footer_line(state, view, rows, data_height) -> str:
+    snapshot = state.snapshot
+    ok = snapshot.targets_ok if snapshot else 0
+    total = snapshot.targets_total if snapshot else 0
+    errors = len(snapshot.errors) if snapshot else 0
+    start = view.scroll + 1 if rows else 0
+    end = min(len(rows), view.scroll + data_height)
+    return (
+        f" 行 {start}-{end} / {len(rows)}   "
+        f"target {ok}/{total}   错误 {errors}   "
+        "↑↓ 选择  Enter/o 打开  / 搜索  s 排序  "
+        "f/t 筛选  p 暂停  ? 帮助  q 退出"
+    )
+
+
+def _error_lines(state) -> list:
+    snapshot = state.snapshot
+    lines = []
+    if snapshot and snapshot.errors:
+        lines.append(("", "blank"))
+        lines.append(("错误:", "error"))
+        lines.extend(
+            (
+                f"  {error.target} ({error.platform}): "
+                f"{error.error}",
+                "error",
+            )
+            for error in snapshot.errors[:3]
+        )
+    if state.last_error:
+        lines.append(("", "blank"))
+        lines.append(
+            (f"刷新失败: {state.last_error}", "error")
+        )
+    return lines
+
+
 def _help_lines() -> list:
     return [
         "按键帮助",
-        "  q 退出        r 立即刷新      p 暂停/恢复",
-        "  s 切换排序    / 搜索型号/地区   c 清空筛选",
-        "  f 平台筛选    t target 筛选",
-        "  ↑/↓ 滚动      PgUp/PgDn 翻页   Home/End 顶部/底部",
+        "",
+        "  q 退出                 r 立即刷新        p 暂停/恢复",
+        "  ↑/↓ 选择               PgUp/PgDn 翻页     Home/End 顶部/底部",
+        "  g/G 顶部/底部          Enter/o 打开链接",
+        "  s 切换排序             / 搜索型号/地区",
+        "  f 平台筛选             t target 筛选      c 清空筛选",
         "  ? 关闭帮助",
     ]
 
 
-def _finish(lines, width, height) -> list:
-    lines = [truncate_cells(line, width) for line in lines]
-    if len(lines) > height:
-        visible = max(0, height - 1)
-        lines = lines[:visible] + [
-            f"... 还有 {len(lines) - visible} 行"
+def _screen(
+    lines,
+    width,
+    height,
+    *,
+    table_top=0,
+    visible_start=0,
+    visible_count=0,
+    selected_line=None,
+) -> Screen:
+    output = []
+    styles = []
+    for text, style in lines:
+        output.append(truncate_cells(text, width))
+        styles.append(style)
+    if len(output) > height:
+        keep = max(0, height - 1)
+        output = output[:keep] + [
+            truncate_cells(
+                f"... 还有 {len(output) - keep} 行", width
+            )
         ]
-    return lines
+        styles = styles[:keep] + ["muted"]
+        if selected_line is not None and selected_line >= keep:
+            selected_line = None
+    return Screen(
+        output,
+        styles,
+        table_top=table_top,
+        visible_start=visible_start,
+        visible_count=visible_count,
+        selected_line=selected_line,
+    )
+
+
+def should_dismiss_help(
+    help_open, key, resize_key
+) -> bool:
+    return (
+        help_open
+        and key != -1
+        and key != resize_key
+    )
 
 
 def run_tui(
@@ -330,24 +625,25 @@ def _loop(stdscr, service, label, view) -> None:
         pass
     stdscr.nodelay(True)
     stdscr.timeout(500)
+    try:
+        curses.mousemask(
+            curses.ALL_MOUSE_EVENTS | curses.REPORT_MOUSE_POSITION
+        )
+        curses.mouseinterval(0)
+    except curses.error:
+        pass
+    colors = _init_colors(curses)
     while True:
         height, width = stdscr.getmaxyx()
-        lines = render_tui(
-            service.state(),
+        state = service.state()
+        screen = render_screen(
+            state,
             view,
             width=width,
             height=height,
             config_path=label,
         )
-        stdscr.erase()
-        for index, line in enumerate(lines[:height]):
-            try:
-                stdscr.addstr(
-                    index, 0, line[: max(0, width - 1)]
-                )
-            except curses.error:
-                pass
-        stdscr.refresh()
+        _draw_screen(stdscr, screen, colors)
         try:
             key = stdscr.getch()
         except curses.error:
@@ -359,7 +655,21 @@ def _loop(stdscr, service, label, view) -> None:
             continue
         if key in (ord("q"), ord("Q")):
             break
-        if key in (ord("r"), ord("R")):
+        rows = current_rows(state, view)
+        visible = table_height(height, state)
+        if key in (curses.KEY_UP, ord("k")):
+            move_selection(rows, view, -1, visible)
+        elif key in (curses.KEY_DOWN, ord("j")):
+            move_selection(rows, view, 1, visible)
+        elif key == curses.KEY_PPAGE:
+            move_selection(rows, view, -visible, visible)
+        elif key == curses.KEY_NPAGE:
+            move_selection(rows, view, visible, visible)
+        elif key in (curses.KEY_HOME, ord("g")):
+            move_selection(rows, view, -len(rows), visible)
+        elif key in (curses.KEY_END, ord("G")):
+            move_selection(rows, view, len(rows), visible)
+        elif key in (ord("r"), ord("R")):
             threading.Thread(
                 target=service.refresh, daemon=True
             ).start()
@@ -373,6 +683,7 @@ def _loop(stdscr, service, label, view) -> None:
                 if view.sort in SORTS else 0
             )
             view.sort = SORTS[(index + 1) % len(SORTS)]
+            view.selected = 0
             view.scroll = 0
         elif key in (ord("c"), ord("C")):
             view.platform = None
@@ -380,14 +691,15 @@ def _loop(stdscr, service, label, view) -> None:
             view.search = ""
             view.min_free = 0
             view.max_price = None
+            view.selected = 0
             view.scroll = 0
         elif key in (ord("f"), ord("F")):
             _cycle_choice(
-                view, "platform", _platforms(service)
+                view, "platform", _platforms(state)
             )
         elif key in (ord("t"), ord("T")):
             _cycle_choice(
-                view, "target", _targets(service)
+                view, "target", _targets(state)
             )
         elif key in (ord("/"),):
             result = _prompt(
@@ -395,32 +707,109 @@ def _loop(stdscr, service, label, view) -> None:
             )
             if result is not None:
                 view.search = result
+                view.selected = 0
                 view.scroll = 0
         elif key in (ord("?"),):
             view.help = True
-        elif key in (
-            curses.KEY_UP,
-            curses.KEY_DOWN,
-            curses.KEY_PPAGE,
-            curses.KEY_NPAGE,
-            curses.KEY_HOME,
-            curses.KEY_END,
-        ):
-            _scroll(service, view, key, height)
+        elif key in (curses.KEY_ENTER, 10, 13, ord("o"), ord("O")):
+            row = selected_row(rows, view)
+            if row and row.get("url"):
+                try:
+                    webbrowser.open(row["url"])
+                except Exception:
+                    pass
+        elif key == curses.KEY_MOUSE:
+            _handle_mouse(
+                stdscr, screen, view, rows, state
+            )
 
 
-def should_dismiss_help(
-    help_open, key, resize_key
-) -> bool:
-    return (
-        help_open
-        and key != -1
-        and key != resize_key
-    )
+def _draw_screen(stdscr, screen, colors) -> None:
+    import curses
+
+    height, width = stdscr.getmaxyx()
+    stdscr.erase()
+    for index, (line, style) in enumerate(
+        zip(screen.lines, screen.styles)
+    ):
+        if index >= height:
+            break
+        attr = colors.get(
+            style,
+            curses.A_REVERSE
+            if style == "selected"
+            else curses.A_NORMAL,
+        )
+        try:
+            stdscr.addstr(
+                index, 0, line[: max(0, width - 1)], attr
+            )
+        except curses.error:
+            pass
+    stdscr.refresh()
 
 
-def _platforms(service) -> list:
-    snapshot = service.state().snapshot
+def _init_colors(curses):
+    colors = {}
+    if not curses.has_colors():
+        return colors
+    try:
+        curses.start_color()
+        curses.use_default_colors()
+        specs = {
+            1: (curses.COLOR_CYAN, -1),
+            2: (curses.COLOR_YELLOW, -1),
+            3: (curses.COLOR_RED, -1),
+            4: (curses.COLOR_BLUE, -1),
+            5: (curses.COLOR_BLACK, curses.COLOR_CYAN),
+            6: (curses.COLOR_MAGENTA, -1),
+            7: (curses.COLOR_BLACK, curses.COLOR_BLUE),
+        }
+        for index, (fg, bg) in specs.items():
+            curses.init_pair(index, fg, bg)
+        colors = {
+            "title": curses.color_pair(1) | curses.A_BOLD,
+            "status": curses.color_pair(1),
+            "status_stale": curses.color_pair(2) | curses.A_BOLD,
+            "status_error": curses.color_pair(3) | curses.A_BOLD,
+            "filter": curses.color_pair(4),
+            "table_header": curses.color_pair(2) | curses.A_BOLD,
+            "border": curses.color_pair(4),
+            "selected": curses.color_pair(5) | curses.A_BOLD,
+            "detail_title": curses.color_pair(2) | curses.A_BOLD,
+            "detail": curses.A_NORMAL,
+            "muted": curses.A_DIM,
+            "footer": curses.color_pair(7),
+            "error": curses.color_pair(3),
+            "help": curses.A_NORMAL,
+        }
+    except curses.error:
+        pass
+    return colors
+
+
+def _handle_mouse(stdscr, screen, view, rows, state):
+    import curses
+
+    try:
+        _, mouse_x, mouse_y, _, bstate = curses.getmouse()
+    except curses.error:
+        return
+    if not (
+        bstate
+        & (curses.BUTTON1_CLICKED | curses.BUTTON1_PRESSED)
+    ):
+        return
+    offset = mouse_y - screen.table_top
+    if not 0 <= offset < screen.visible_count:
+        return
+    index = screen.visible_start + offset
+    if 0 <= index < len(rows):
+        view.selected = index
+
+
+def _platforms(state) -> list:
+    snapshot = state.snapshot
     if snapshot is None:
         return []
     return sorted(
@@ -431,8 +820,8 @@ def _platforms(service) -> list:
     )
 
 
-def _targets(service) -> list:
-    snapshot = service.state().snapshot
+def _targets(state) -> list:
+    snapshot = state.snapshot
     if snapshot is None:
         return []
     return sorted({item.target for item in snapshot.items})
@@ -446,35 +835,8 @@ def _cycle_choice(view, field, values) -> None:
     except ValueError:
         index = 0
     setattr(view, field, choices[(index + 1) % len(choices)])
+    view.selected = 0
     view.scroll = 0
-
-
-def _scroll(service, view, key, height) -> None:
-    import curses
-
-    state = service.state()
-    snapshot = state.snapshot
-    rows = []
-    if snapshot is not None:
-        rows = sort_rows(
-            filter_rows(snapshot_rows(snapshot), view),
-            view.sort,
-        )
-    visible = table_height(height, state)
-    max_scroll = max(0, len(rows) - visible)
-    if key == curses.KEY_UP:
-        view.scroll -= 1
-    elif key == curses.KEY_DOWN:
-        view.scroll += 1
-    elif key == curses.KEY_PPAGE:
-        view.scroll -= visible
-    elif key == curses.KEY_NPAGE:
-        view.scroll += visible
-    elif key == curses.KEY_HOME:
-        view.scroll = 0
-    elif key == curses.KEY_END:
-        view.scroll = max_scroll
-    view.scroll = min(max(0, view.scroll), max_scroll)
 
 
 def _prompt(stdscr, label, initial="") -> str:
