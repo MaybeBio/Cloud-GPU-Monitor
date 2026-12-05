@@ -143,7 +143,7 @@ chmod 600 ~/.cloudgpu/autodl.token
 |---|---|
 | AutoDL | 登录 `autodl.com`，浏览器 DevTools Console 执行 `localStorage.getItem('token')`，复制结果 |
 | 恒源云 | 登录 `gpushare.com`，DevTools → Application → Cookies，复制 `gpu_share_token` |
-| 共绩算力 | 登录 `gongjiyun.com` → 头像 → API 密钥 → 简易模式 → 新建，复制 token |
+| 共绩算力 | 登录 `gongjiyun.com` → 头像 → API 密钥 → 快速模式 → 新建，复制 token |
 | 晨涧云 / 矩池云 / GPUGeek | 只读监控不需要 token |
 
 写入文件：
