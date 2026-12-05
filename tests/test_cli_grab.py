@@ -1,0 +1,257 @@
+import io
+import json
+import tempfile
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+
+from cloudgpu.adapters.autodl import AutoDLImage, AutoDLQuote
+from cloudgpu.cli import main
+from cloudgpu.grab_store import GrabStore
+from cloudgpu.models import GpuOffer
+from cloudgpu.orders import OrderStore
+
+
+def make_offer(machine_id="m-1", free=2):
+    return GpuOffer(
+        platform="autodl",
+        service_kind="machine",
+        gpu_model="RTX 4090",
+        display_name="RTX 4090",
+        description="",
+        gpu_memory_gb=24,
+        free=free,
+        total=8,
+        region="西北B区",
+        machine_id=machine_id,
+        price_per_hour=2.5,
+        charge_type="payg",
+        url="https://www.autodl.com/market/list",
+        checked_at="2026-12-04T12:00:00Z",
+        extra={"highest_cuda_version": "12.8"},
+    )
+
+
+class FakeAutoDL:
+    platform = "autodl"
+
+    def __init__(self):
+        self.images = [
+            AutoDLImage(
+                "base:img",
+                "PyTorch",
+                "base",
+                "img",
+                "12.4",
+                "x86",
+                "nvidia",
+                {},
+            )
+        ]
+        self.candidates = [make_offer()]
+        self.quote = AutoDLQuote({"origin_price": 4200}, 4.2)
+        self.created = []
+
+    def list_images(self, *, gpu_model):
+        return list(self.images)
+
+    def search_candidates(
+        self,
+        *,
+        gpu_model,
+        count,
+        region=None,
+        machine_ids=(),
+        min_vram_gb=None,
+        min_ram_gb=None,
+        min_cuda=None,
+        max_card_price=None,
+    ):
+        return [
+            item
+            for item in self.candidates
+            if item.free >= count
+            and (not machine_ids or item.machine_id in machine_ids)
+        ]
+
+    def preview_order(self, *, machine_id, count):
+        return self.quote
+
+    def create_payg_order(self, **kwargs):
+        self.created.append(kwargs)
+        return "u-1"
+
+
+def machine_config(grab=None, **extra):
+    target = {
+        "name": "a",
+        "platform": "autodl",
+        "scope": "machine",
+        "region": "西北B区",
+        "gpu": "RTX 4090",
+    }
+    target.update(extra)
+    if grab is not None:
+        target["grab"] = grab
+    return {"targets": [target]}
+
+
+def region_config():
+    return {
+        "targets": [
+            {
+                "name": "a",
+                "platform": "autodl",
+                "gpu": "RTX 4090",
+                "region": "西北B区",
+            }
+        ]
+    }
+
+
+def run_cli(argv, adapter, env):
+    out, err = io.StringIO(), io.StringIO()
+    with redirect_stdout(out), redirect_stderr(err):
+        code = main(argv, adapter=adapter, env=env)
+    return code, out.getvalue(), err.getvalue()
+
+
+class GrabCliTests(unittest.TestCase):
+    def make(self, config):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.dir = Path(self.tmp.name)
+        self.config = self.dir / "config.json"
+        self.config.write_text(
+            json.dumps(config), encoding="utf-8"
+        )
+        self.db = self.dir / "orders.db"
+        self.grab_db = self.dir / "grab.db"
+        self.env = {"CLOUDGPU_ORDERS_DB": str(self.db)}
+        return FakeAutoDL()
+
+    def args(self, *extra):
+        return [
+            "grab",
+            "--config", str(self.config),
+            "--target", "a",
+            *extra,
+        ]
+
+    def test_plan_mode_does_not_write_orders_or_grab_state(self):
+        fake = self.make(
+            machine_config(
+                grab={"image": "base:img", "max_hourly": 5}
+            )
+        )
+        code, out, _ = run_cli(
+            self.args(), fake, self.env
+        )
+        self.assertEqual(code, 0)
+        self.assertIn("plan", out)
+        self.assertEqual(fake.created, [])
+        self.assertEqual(OrderStore(self.db).all(), [])
+        self.assertIsNone(GrabStore(self.grab_db).load("a"))
+
+    def test_plan_mode_reports_candidate(self):
+        fake = self.make(
+            machine_config(
+                grab={"image": "base:img", "max_hourly": 5}
+            )
+        )
+        code, out, _ = run_cli(
+            self.args(), fake, self.env
+        )
+        self.assertEqual(code, 0)
+        self.assertIn("m-1", out)
+        self.assertIn("base:img", out)
+
+    def test_plan_cli_overrides(self):
+        fake = self.make(
+            machine_config(
+                grab={"image": "base:img", "max_hourly": 5}
+            )
+        )
+        code, out, _ = run_cli(
+            self.args(
+                "--count", "2",
+                "--max-hourly", "6",
+                "--max-attempts", "3",
+                "--interval", "20",
+                "--deadline", "2026-12-06T00:00:00Z",
+            ),
+            fake,
+            self.env,
+        )
+        self.assertEqual(code, 0, out)
+        self.assertIn("2", out)
+        self.assertIn("2026-12-06", out)
+
+    def test_plan_requires_machine_scope(self):
+        fake = self.make(region_config())
+        code, _, err = run_cli(
+            self.args("--image", "base:img"),
+            fake,
+            self.env,
+        )
+        self.assertEqual(code, 2)
+        self.assertIn("机器级", err)
+        self.assertEqual(fake.created, [])
+        self.assertFalse(self.db.exists())
+
+    def test_no_candidate_exit_three(self):
+        fake = self.make(
+            machine_config(
+                grab={"image": "base:img", "max_hourly": 5}
+            )
+        )
+        fake.candidates = []
+        code, _, err = run_cli(
+            self.args(), fake, self.env
+        )
+        self.assertEqual(code, 3)
+        self.assertIn("候选", err)
+
+    def test_shadow_not_implemented(self):
+        fake = self.make(
+            machine_config(
+                grab={"image": "base:img", "max_hourly": 5}
+            )
+        )
+        code, _, err = run_cli(
+            self.args("--shadow"), fake, self.env
+        )
+        self.assertEqual(code, 2)
+        self.assertIn("尚未实现", err)
+        self.assertEqual(fake.created, [])
+
+    def test_execute_not_implemented(self):
+        fake = self.make(
+            machine_config(
+                grab={"image": "base:img", "max_hourly": 5}
+            )
+        )
+        code, _, err = run_cli(
+            self.args("--execute"), fake, self.env
+        )
+        self.assertEqual(code, 2)
+        self.assertIn("尚未实现", err)
+        self.assertEqual(fake.created, [])
+
+    def test_shadow_and_execute_are_mutually_exclusive(self):
+        fake = self.make(
+            machine_config(
+                grab={"image": "base:img", "max_hourly": 5}
+            )
+        )
+        with redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit):
+                main(
+                    self.args("--shadow", "--execute"),
+                    adapter=fake,
+                    env=self.env,
+                )
+
+
+if __name__ == "__main__":
+    unittest.main()

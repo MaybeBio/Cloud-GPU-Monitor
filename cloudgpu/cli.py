@@ -52,6 +52,7 @@ from cloudgpu.gongji_state import (
     GongjiStateError,
     GongjiTtlStore,
 )
+from cloudgpu.grab import load_grab_options, plan_grab
 from cloudgpu.jobs import build_jobs
 from cloudgpu.lock import FileLock, LockError
 from cloudgpu.models import GpuOffer, filter_offers
@@ -610,6 +611,38 @@ def build_parser() -> argparse.ArgumentParser:
     )
     find.add_argument("--json", action="store_true")
 
+    grab = subparsers.add_parser(
+        "grab", help="AutoDL 抢卡（默认只输出计划）"
+    )
+    grab.add_argument("--config", required=True)
+    grab.add_argument("--target", required=True)
+    grab.add_argument(
+        "--image", default=None, metavar="ID"
+    )
+    grab.add_argument(
+        "--count", type=int, default=None, metavar="N"
+    )
+    grab.add_argument(
+        "--max-hourly", type=float, default=None, metavar="N"
+    )
+    grab.add_argument(
+        "--max-attempts", type=int, default=None, metavar="N"
+    )
+    grab.add_argument("--deadline", default=None)
+    grab.add_argument(
+        "--interval", type=float, default=None,
+        metavar="SECONDS",
+    )
+    grab_mode = grab.add_mutually_exclusive_group()
+    grab_mode.add_argument(
+        "--shadow", action="store_true",
+        help="只演练下单流程，不真实提交",
+    )
+    grab_mode.add_argument(
+        "--execute", action="store_true",
+        help="真实抢卡（需要价格上限）",
+    )
+
     tui = subparsers.add_parser(
         "tui", help="Linux 终端监控面板"
     )
@@ -695,6 +728,8 @@ def main(
         return _run_gpugeek(args, adapter=adapter)
     if args.command == "find":
         return _run_find(args, adapters=adapters, env=env)
+    if args.command == "grab":
+        return _run_grab(args, adapter=adapter, env=env)
     if args.command == "tui":
         return _run_tui(args, adapters=adapters, env=env)
     if args.command == "web":
@@ -1987,6 +2022,85 @@ def _run_find(args, *, adapters=None, env=None) -> int:
         )
 
     return 0 if snapshot.targets_ok > 0 else 3
+
+
+def _run_grab(args, *, adapter=None, env=None) -> int:
+    resolved_env = os.environ if env is None else env
+    try:
+        config = load_config(args.config)
+    except ConfigError as exc:
+        print(f"错误: {exc}", file=sys.stderr)
+        return 2
+
+    if args.shadow or args.execute:
+        print(
+            "错误: --shadow/--execute 尚未实现，当前只支持计划模式",
+            file=sys.stderr,
+        )
+        return 2
+
+    try:
+        options = load_grab_options(
+            config,
+            args.target,
+            image=args.image,
+            count=args.count,
+            max_hourly=args.max_hourly,
+            max_attempts=args.max_attempts,
+            deadline=args.deadline,
+            interval=args.interval,
+        )
+    except ConfigError as exc:
+        print(f"错误: {exc}", file=sys.stderr)
+        return 2
+    except ValueError as exc:
+        print(f"错误: {exc}", file=sys.stderr)
+        return 2
+
+    active = adapter or AutoDLAdapter(env=resolved_env)
+    store = OrderStore(resolved_env.get("CLOUDGPU_ORDERS_DB"))
+    try:
+        plan = plan_grab(active, store, options)
+    except AuthRequiredError as exc:
+        print(f"错误: {exc}", file=sys.stderr)
+        return 2
+    except AuthFailedError as exc:
+        print(f"错误: {exc}", file=sys.stderr)
+        return 3
+    except (BuyBlockedError, ValueError) as exc:
+        print(f"错误: {exc}", file=sys.stderr)
+        return 2
+    except NoCandidateError as exc:
+        print(f"错误: {exc}", file=sys.stderr)
+        return 3
+    except AdapterError as exc:
+        print(f"错误: {exc}", file=sys.stderr)
+        return 3
+
+    _print_grab_plan(plan, options)
+    return 0
+
+
+def _print_grab_plan(plan, options) -> None:
+    print("plan: 未提交订单，未写入订单或抢卡状态")
+    print(f"target  {options.target}")
+    print(f"机器    {plan.offer.machine_id}")
+    print(f"地区    {plan.offer.region or options.region}")
+    print(f"GPU     {plan.gpu_model} × {plan.count}")
+    print(f"镜像    {plan.image.id}")
+    print(f"小时价  ¥{plan.quote.hourly_total:.2f}")
+    if options.max_hourly is not None:
+        print(f"上限    ¥{options.max_hourly:.2f}/小时")
+    print(f"实例名  {plan.instance_name}")
+    print(f"间隔    {options.interval:g}s")
+    if options.max_attempts is not None:
+        print(f"次数    {options.max_attempts}")
+    if options.deadline is not None:
+        print(
+            "截止    "
+            + options.deadline.strftime("%Y-%m-%dT%H:%M:%SZ")
+        )
+    print("--shadow/--execute 将在后续版本启用")
 
 
 def _print_find_table(items) -> None:
