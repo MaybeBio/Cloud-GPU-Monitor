@@ -1,10 +1,17 @@
 from __future__ import annotations
 
+import random
+import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Optional
 
-from cloudgpu.autodl_buy import BuyConstraints, prepare_buy
+from cloudgpu.autodl_buy import (
+    BuyConstraints,
+    NoCandidateError,
+    prepare_buy,
+)
+from cloudgpu.grab_store import GrabRun
 
 
 @dataclass(frozen=True)
@@ -155,6 +162,110 @@ def plan_grab(adapter, order_store, options: GrabOptions):
         max_hourly=options.max_hourly,
         name_prefix=options.name_prefix,
         constraints=options.constraints,
+    )
+
+
+def run_shadow(
+    adapter,
+    order_store,
+    grab_store,
+    options: GrabOptions,
+    *,
+    notifier=None,
+    sleeper=time.sleep,
+    clock=None,
+    random_func=random.random,
+    max_cycles=None,
+) -> int:
+    """只读演练：每轮规划候选并记录看到的状态，绝不下单。"""
+    clock = clock or _utcnow
+    cycles = 0
+    try:
+        while max_cycles is None or cycles < max_cycles:
+            cycles += 1
+            _shadow_cycle(
+                adapter,
+                order_store,
+                grab_store,
+                options,
+                clock=clock,
+            )
+            if max_cycles is not None and cycles >= max_cycles:
+                break
+            sleeper(options.interval + _jitter(random_func))
+    except KeyboardInterrupt:
+        print("shadow: 已停止")
+    return 0
+
+
+def _shadow_cycle(
+    adapter, order_store, grab_store, options, *, clock
+) -> None:
+    now = _iso_now(clock)
+    existing = grab_store.load(options.target)
+    created_at = existing.created_at if existing else now
+    instance_name = existing.instance_name if existing else None
+    order_id = existing.order_id if existing else None
+    last_machine = existing.last_machine if existing else None
+    last_price = existing.last_price if existing else None
+    try:
+        plan = plan_grab(adapter, order_store, options)
+    except NoCandidateError:
+        message = "shadow: 暂无候选机器"
+        print(
+            f"shadow {now} target={options.target} 无候选"
+        )
+    else:
+        last_machine = plan.offer.machine_id
+        last_price = plan.quote.hourly_total
+        message = (
+            f"shadow: 候选 {last_machine} "
+            f"¥{last_price:.2f}/小时"
+        )
+        print(
+            f"shadow {now} target={options.target} "
+            f"机器={plan.offer.machine_id} "
+            f"GPU={plan.gpu_model}×{plan.count} "
+            f"地区={plan.offer.region or options.region} "
+            f"空闲={plan.offer.free} "
+            f"小时价=¥{last_price:.2f} "
+            f"实例名={plan.instance_name}"
+        )
+
+    grab_store.save(
+        GrabRun(
+            target=options.target,
+            phase="waiting",
+            instance_name=instance_name,
+            order_id=order_id,
+            image_id=options.image_id,
+            count=options.count,
+            max_hourly=options.max_hourly,
+            attempts=0,
+            consecutive_errors=0,
+            last_machine=last_machine,
+            last_price=last_price,
+            message=message,
+            created_at=created_at,
+            updated_at=now,
+        )
+    )
+
+
+def _jitter(random_func) -> float:
+    return max(0.0, float(random_func()) * 10.0)
+
+
+def _utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _iso_now(clock) -> str:
+    now = clock()
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    return now.astimezone(timezone.utc).strftime(
+        "%Y-%m-%dT%H:%M:%SZ"
     )
 
 

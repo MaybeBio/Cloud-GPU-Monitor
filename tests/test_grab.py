@@ -7,7 +7,8 @@ from pathlib import Path
 from cloudgpu.adapters.autodl import AutoDLImage, AutoDLQuote
 from cloudgpu.autodl_buy import BuyConstraints, NoCandidateError
 from cloudgpu.config import load_config
-from cloudgpu.grab import load_grab_options, plan_grab
+from cloudgpu.grab import load_grab_options, plan_grab, run_shadow
+from cloudgpu.grab_store import GrabRun, GrabStore
 from cloudgpu.models import GpuOffer
 from cloudgpu.orders import OrderStore
 
@@ -334,6 +335,169 @@ class GrabPlanTests(unittest.TestCase):
         options = self.options(adapter)
         with self.assertRaises(NoCandidateError):
             plan_grab(adapter, self.store(), options)
+
+
+class ShadowModeTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.dir = Path(self.tmp.name)
+
+    def build(self, target):
+        path = self.dir / "config.json"
+        path.write_text(
+            json.dumps({"targets": [target]}), encoding="utf-8"
+        )
+        return load_config(path)
+
+    def options(self, **overrides):
+        config = self.build(
+            machine_target(
+                grab={
+                    "image": "base:img",
+                    "max_hourly": 5,
+                    "interval": 10,
+                }
+            )
+        )
+        return load_grab_options(config, "a", **overrides)
+
+    def order_store(self):
+        return OrderStore(self.dir / "orders.db")
+
+    def grab_store(self):
+        return GrabStore(path=self.dir / "grab.db")
+
+    def existing_run(self, **overrides):
+        values = dict(
+            target="a",
+            phase="waiting",
+            instance_name=None,
+            order_id=None,
+            image_id="base:img",
+            count=1,
+            max_hourly=5.0,
+            attempts=10,
+            consecutive_errors=0,
+            last_machine=None,
+            last_price=None,
+            message="",
+            created_at="2026-12-05T00:00:00Z",
+            updated_at="2026-12-05T00:00:00Z",
+        )
+        values.update(overrides)
+        return GrabRun(**values)
+
+    def test_shadow_never_creates_order_or_increments_attempts(self):
+        adapter = FakeAdapter()
+        orders = self.order_store()
+        store = self.grab_store()
+        code = run_shadow(
+            adapter,
+            orders,
+            store,
+            self.options(),
+            sleeper=lambda seconds: None,
+            max_cycles=2,
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(orders.all(), [])
+        self.assertEqual(adapter.write_calls, [])
+        row = store.load("a")
+        self.assertEqual(row.phase, "waiting")
+        self.assertEqual(row.attempts, 0)
+        self.assertEqual(row.last_machine, "m-1")
+        self.assertEqual(row.last_price, 4.2)
+        self.assertIn("m-1", row.message)
+
+    def test_shadow_ignores_existing_attempt_budget(self):
+        orders = self.order_store()
+        store = self.grab_store()
+        store.save(self.existing_run(attempts=10))
+        code = run_shadow(
+            FakeAdapter(),
+            orders,
+            store,
+            self.options(),
+            sleeper=lambda seconds: None,
+            max_cycles=1,
+        )
+        self.assertEqual(code, 0)
+        row = store.load("a")
+        self.assertEqual(row.attempts, 0)
+        self.assertEqual(row.created_at, "2026-12-05T00:00:00Z")
+
+    def test_shadow_no_candidate_writes_waiting(self):
+        adapter = FakeAdapter()
+        adapter.candidates = []
+        orders = self.order_store()
+        store = self.grab_store()
+        code = run_shadow(
+            adapter,
+            orders,
+            store,
+            self.options(),
+            sleeper=lambda seconds: None,
+            max_cycles=1,
+        )
+        self.assertEqual(code, 0)
+        row = store.load("a")
+        self.assertEqual(row.phase, "waiting")
+        self.assertEqual(row.attempts, 0)
+        self.assertIsNone(row.last_machine)
+        self.assertIsNone(row.last_price)
+        self.assertIn("无候选", row.message)
+        self.assertEqual(orders.all(), [])
+
+    def test_shadow_persists_options_and_clock(self):
+        frozen = datetime(2026, 12, 6, tzinfo=timezone.utc)
+        orders = self.order_store()
+        store = self.grab_store()
+        run_shadow(
+            FakeAdapter(),
+            orders,
+            store,
+            self.options(),
+            sleeper=lambda seconds: None,
+            clock=lambda: frozen,
+            max_cycles=1,
+        )
+        row = store.load("a")
+        self.assertEqual(row.target, "a")
+        self.assertEqual(row.image_id, "base:img")
+        self.assertEqual(row.count, 1)
+        self.assertEqual(row.max_hourly, 5.0)
+        self.assertEqual(row.updated_at, "2026-12-06T00:00:00Z")
+        self.assertEqual(row.created_at, "2026-12-06T00:00:00Z")
+
+    def test_shadow_sleeps_interval_plus_jitter(self):
+        sleeps = []
+        run_shadow(
+            FakeAdapter(),
+            self.order_store(),
+            self.grab_store(),
+            self.options(),
+            sleeper=sleeps.append,
+            random_func=lambda: 0.5,
+            max_cycles=2,
+        )
+        self.assertEqual(sleeps, [10 + 5.0])
+
+    def test_shadow_stops_on_keyboard_interrupt(self):
+        def interrupt(seconds):
+            raise KeyboardInterrupt
+
+        code = run_shadow(
+            FakeAdapter(),
+            self.order_store(),
+            self.grab_store(),
+            self.options(),
+            sleeper=interrupt,
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(
+            self.grab_store().load("a").phase, "waiting"
+        )
 
 
 if __name__ == "__main__":

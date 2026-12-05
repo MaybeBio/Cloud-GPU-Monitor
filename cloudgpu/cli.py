@@ -52,7 +52,12 @@ from cloudgpu.gongji_state import (
     GongjiStateError,
     GongjiTtlStore,
 )
-from cloudgpu.grab import load_grab_options, plan_grab
+from cloudgpu.grab import (
+    load_grab_options,
+    plan_grab,
+    run_shadow,
+)
+from cloudgpu.grab_store import GrabStore
 from cloudgpu.jobs import build_jobs
 from cloudgpu.lock import FileLock, LockError
 from cloudgpu.models import GpuOffer, filter_offers
@@ -2032,9 +2037,9 @@ def _run_grab(args, *, adapter=None, env=None) -> int:
         print(f"错误: {exc}", file=sys.stderr)
         return 2
 
-    if args.shadow or args.execute:
+    if args.execute:
         print(
-            "错误: --shadow/--execute 尚未实现，当前只支持计划模式",
+            "错误: --execute 尚未实现，将在后续版本启用",
             file=sys.stderr,
         )
         return 2
@@ -2059,6 +2064,26 @@ def _run_grab(args, *, adapter=None, env=None) -> int:
 
     active = adapter or AutoDLAdapter(env=resolved_env)
     store = OrderStore(resolved_env.get("CLOUDGPU_ORDERS_DB"))
+
+    if args.shadow:
+        try:
+            grab_store = GrabStore(
+                resolved_env.get("CLOUDGPU_GRAB_DB")
+            )
+            return run_shadow(active, store, grab_store, options)
+        except AuthRequiredError as exc:
+            print(f"错误: {exc}", file=sys.stderr)
+            return 2
+        except AuthFailedError as exc:
+            print(f"错误: {exc}", file=sys.stderr)
+            return 3
+        except (BuyBlockedError, ValueError) as exc:
+            print(f"错误: {exc}", file=sys.stderr)
+            return 2
+        except AdapterError as exc:
+            print(f"错误: {exc}", file=sys.stderr)
+            return 3
+
     try:
         plan = plan_grab(active, store, options)
     except AuthRequiredError as exc:

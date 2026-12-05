@@ -4,7 +4,10 @@ import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from unittest import mock
 
+import cloudgpu.cli as cli_module
+from cloudgpu import grab as grab_module
 from cloudgpu.adapters.autodl import AutoDLImage, AutoDLQuote
 from cloudgpu.cli import main
 from cloudgpu.grab_store import GrabStore
@@ -127,7 +130,10 @@ class GrabCliTests(unittest.TestCase):
         )
         self.db = self.dir / "orders.db"
         self.grab_db = self.dir / "grab.db"
-        self.env = {"CLOUDGPU_ORDERS_DB": str(self.db)}
+        self.env = {
+            "CLOUDGPU_ORDERS_DB": str(self.db),
+            "CLOUDGPU_GRAB_DB": str(self.grab_db),
+        }
         return FakeAutoDL()
 
     def args(self, *extra):
@@ -212,18 +218,33 @@ class GrabCliTests(unittest.TestCase):
         self.assertEqual(code, 3)
         self.assertIn("候选", err)
 
-    def test_shadow_not_implemented(self):
+    def test_shadow_runs_readonly_loop(self):
         fake = self.make(
             machine_config(
                 grab={"image": "base:img", "max_hourly": 5}
             )
         )
-        code, _, err = run_cli(
-            self.args("--shadow"), fake, self.env
-        )
-        self.assertEqual(code, 2)
-        self.assertIn("尚未实现", err)
+        real = grab_module.run_shadow
+
+        def bounded(*args, **kwargs):
+            kwargs["sleeper"] = lambda seconds: None
+            kwargs["max_cycles"] = 2
+            return real(*args, **kwargs)
+
+        with mock.patch.object(
+            cli_module, "run_shadow", side_effect=bounded
+        ):
+            code, out, err = run_cli(
+                self.args("--shadow"), fake, self.env
+            )
+        self.assertEqual(code, 0, err)
+        self.assertIn("m-1", out)
         self.assertEqual(fake.created, [])
+        self.assertEqual(OrderStore(self.db).all(), [])
+        row = GrabStore(self.grab_db).load("a")
+        self.assertEqual(row.phase, "waiting")
+        self.assertEqual(row.attempts, 0)
+        self.assertEqual(row.last_machine, "m-1")
 
     def test_execute_not_implemented(self):
         fake = self.make(
