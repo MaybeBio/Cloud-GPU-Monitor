@@ -186,7 +186,7 @@ class FakeGPUGeek:
         self.model_calls = 0
         self.region_calls = 0
 
-    def list_models(self):
+    def list_models(self, *, kind="cloud"):
         self.model_calls += 1
         return [
             {"name": "A100-SXM4-80G", "count": 1, "min_price": 6.01}
@@ -205,6 +205,10 @@ class FakeGPUGeek:
             self.scan_calls.append(kwargs)
             return list(self.offers)
         self.calls.append(("offers", kwargs))
+        return []
+
+    def list_bms_offers(self, **kwargs):
+        self.calls.append(("bms", kwargs))
         return []
 
 
@@ -783,4 +787,50 @@ class BuildJobsTests(unittest.TestCase):
         self.assertEqual(gs.region_calls, 0)
         self.assertEqual(
             jobs[0].reset_prefixes, ("gpushare|machine|",)
+        )
+
+
+class MultiModelJobTests(unittest.TestCase):
+    def test_gpushare_fans_out_over_models(self):
+        class MultiGpuShare(FakeGpuShare):
+            def list_models(self):
+                return [
+                    {"name": "4090", "count": 1, "min_price": 2.5},
+                    {"name": "A100", "count": 1, "min_price": 5.0},
+                ]
+
+        adapter = MultiGpuShare()
+        job = build_jobs(
+            config([target("a", "gpushare", gpu=("4090", "A100"))]),
+            adapters={"gpushare": adapter},
+            notifier_builder=lambda names: RecordingNotifier(names),
+        )[0]
+        job.fetch_offers("machine")
+        self.assertEqual(
+            [call[1]["gpu_model"] for call in adapter.calls],
+            ["4090", "A100"],
+        )
+
+    def test_gpugeek_both_queries_both_markets(self):
+        adapter = FakeGPUGeek(offers=[])
+        job = build_jobs(
+            config([target("a", "gpugeek", kind="both", gpu=("A100",))]),
+            adapters={"gpugeek": adapter},
+            notifier_builder=lambda names: RecordingNotifier(names),
+        )[0]
+        self.assertEqual(set(job.kinds), {"cloud", "bms"})
+        job.fetch_offers("cloud")
+        job.fetch_offers("bms")
+        self.assertTrue(any(c[0] == "offers" for c in adapter.calls))
+        self.assertTrue(any(c[0] == "bms" for c in adapter.calls))
+
+    def test_gpugeek_bms_prefix(self):
+        adapter = FakeGPUGeek(offers=[])
+        job = build_jobs(
+            config([target("a", "gpugeek", kind="bms", gpu=("A100",))]),
+            adapters={"gpugeek": adapter},
+            notifier_builder=lambda names: RecordingNotifier(names),
+        )[0]
+        self.assertTrue(
+            any(p.startswith("gpugeek|bms|") for p in job.reset_prefixes)
         )
