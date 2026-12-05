@@ -813,6 +813,11 @@ class AutoDLAdapter:
         gpu_model: str,
         count: int,
         region=None,
+        machine_ids=(),
+        min_vram_gb=None,
+        min_ram_gb=None,
+        min_cuda=None,
+        max_card_price=None,
         page_size: int = 90,
         max_pages: int = 20,
     ) -> list:
@@ -824,6 +829,18 @@ class AutoDLAdapter:
             or count < 1
         ):
             raise ValueError("count 必须是 >=1 的整数")
+        for name, value in (
+            ("max_card_price", max_card_price),
+            ("min_vram_gb", min_vram_gb),
+            ("min_ram_gb", min_ram_gb),
+        ):
+            if value is not None and value < 0:
+                raise ValueError(f"{name} 不能为负数")
+        if min_cuda is not None and _cuda_version(min_cuda) is None:
+            raise ValueError("min_cuda 不是合法版本号")
+        if isinstance(machine_ids, str):
+            machine_ids = (machine_ids,)
+        machine_ids = tuple(machine_ids or ())
         if page_size < 1:
             raise ValueError("page_size 必须大于 0")
         if max_pages < 1:
@@ -911,6 +928,18 @@ class AutoDLAdapter:
                 )
             page += 1
 
+        offers = [
+            offer
+            for offer in offers
+            if _machine_matches_filters(
+                offer,
+                max_price=max_card_price,
+                min_vram_gb=min_vram_gb,
+                min_ram_gb=min_ram_gb,
+                min_cuda=min_cuda,
+                machine_ids=machine_ids,
+            )
+        ]
         offers.sort(
             key=lambda offer: (
                 offer.price_per_hour is None,
@@ -1278,7 +1307,10 @@ def _machine_matches_filters(
     min_vram_gb,
     min_ram_gb,
     min_cuda,
+    machine_ids=(),
 ) -> bool:
+    if machine_ids and offer.machine_id not in machine_ids:
+        return False
     if max_price is not None:
         if (
             offer.price_per_hour is None

@@ -13,6 +13,15 @@ from cloudgpu.orders import OrderConflictError
 
 
 @dataclass(frozen=True)
+class BuyConstraints:
+    machine_ids: tuple = ()
+    min_vram_gb: object = None
+    min_ram_gb: object = None
+    min_cuda: object = None
+    max_card_price: object = None
+
+
+@dataclass(frozen=True)
 class BuyPlan:
     gpu_model: str
     count: int
@@ -50,6 +59,7 @@ def prepare_buy(
     region=None,
     max_hourly=None,
     name_prefix="cloudgpu",
+    constraints=None,
     clock=None,
 ):
     if not isinstance(gpu_model, str) or not gpu_model:
@@ -64,6 +74,8 @@ def prepare_buy(
         raise ValueError("max_hourly 必须大于 0")
     if not isinstance(image_id, str) or not image_id:
         raise ValueError("image_id 不能为空")
+    if constraints is None:
+        constraints = BuyConstraints()
 
     blocking = store.blocking()
     if blocking:
@@ -86,11 +98,16 @@ def prepare_buy(
         gpu_model=gpu_model,
         count=count,
         region=region,
+        **_constraint_filters(constraints),
     )
     if not candidates:
         raise NoCandidateError("没有满足条件的候选机器")
 
     for candidate in candidates[:5]:
+        if not _card_price_ok(
+            candidate, constraints.max_card_price
+        ):
+            continue
         if not _cuda_ok(image, candidate):
             continue
         quote = adapter.preview_order(
@@ -119,10 +136,18 @@ def prepare_buy(
 
 
 def execute_buy(
-    adapter, store, plan, *, max_hourly, clock=None
+    adapter,
+    store,
+    plan,
+    *,
+    max_hourly,
+    constraints=None,
+    clock=None,
 ):
     if max_hourly is None or max_hourly <= 0:
         raise ValueError("--execute 必须提供 --max-hourly")
+    if constraints is None:
+        constraints = BuyConstraints()
     blocking = store.blocking()
     if blocking:
         ids = ", ".join(str(row["id"]) for row in blocking)
@@ -135,6 +160,7 @@ def execute_buy(
         gpu_model=plan.gpu_model,
         count=plan.count,
         region=plan.region,
+        **_constraint_filters(constraints),
     )
     offer = next(
         (
@@ -148,6 +174,10 @@ def execute_buy(
     if offer is None:
         raise NoCandidateError(
             "提交前复核失败: 机器已无足够空闲"
+        )
+    if not _card_price_ok(offer, constraints.max_card_price):
+        raise NoCandidateError(
+            "提交前复核失败: 单卡价格超过约束"
         )
     if not _cuda_ok(plan.image, offer):
         raise NoCandidateError(
@@ -223,6 +253,31 @@ def reconcile_orders(adapter, store) -> list:
         if match is not None:
             store.mark_created(order["id"], match.uuid)
     return store.all()
+
+
+def _constraint_filters(constraints) -> dict:
+    filters = {}
+    if constraints.machine_ids:
+        filters["machine_ids"] = constraints.machine_ids
+    for name in (
+        "min_vram_gb",
+        "min_ram_gb",
+        "min_cuda",
+        "max_card_price",
+    ):
+        value = getattr(constraints, name)
+        if value is not None:
+            filters[name] = value
+    return filters
+
+
+def _card_price_ok(offer, max_card_price) -> bool:
+    if max_card_price is None:
+        return True
+    return (
+        offer.price_per_hour is not None
+        and offer.price_per_hour <= max_card_price
+    )
 
 
 def _cuda_ok(image, offer) -> bool:

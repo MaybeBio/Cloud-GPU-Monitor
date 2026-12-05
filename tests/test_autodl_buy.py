@@ -1,11 +1,13 @@
 import tempfile
 import unittest
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 
 from cloudgpu.adapters.autodl import AutoDLImage, AutoDLQuote
 from cloudgpu.autodl_buy import (
     BuyBlockedError,
+    BuyConstraints,
     NoCandidateError,
     execute_buy,
     prepare_buy,
@@ -26,14 +28,21 @@ def clock():
     )
 
 
-def offer(free=2, price=2.5, machine_id="m-1", cuda="12.8"):
+def offer(
+    free=2,
+    price=2.5,
+    machine_id="m-1",
+    cuda="12.8",
+    vram=24,
+    mem=32 * 1024 ** 3,
+):
     return GpuOffer(
         platform="autodl",
         service_kind="machine",
         gpu_model="RTX 4090",
         display_name="RTX 4090",
         description="",
-        gpu_memory_gb=24,
+        gpu_memory_gb=vram,
         free=free,
         total=8,
         region="西北B区",
@@ -42,8 +51,21 @@ def offer(free=2, price=2.5, machine_id="m-1", cuda="12.8"):
         charge_type="payg",
         url="https://www.autodl.com/market/list",
         checked_at="2026-12-04T12:00:00Z",
-        extra={"highest_cuda_version": cuda},
+        extra={
+            "highest_cuda_version": cuda,
+            "mem_per_gpu": mem,
+        },
     )
+
+
+def cuda_version(value):
+    if value is None:
+        return None
+    parts = str(value).strip().split(".")
+    try:
+        return int(parts[0]), int(parts[1]) if len(parts) > 1 else 0
+    except (ValueError, IndexError):
+        return None
 
 
 class FakeAdapter:
@@ -57,6 +79,7 @@ class FakeAdapter:
         self.created = []
         self.preview_calls = []
         self.regions = []
+        self.constraint_calls = []
         self.images = [
             AutoDLImage(
                 "base:img",
@@ -73,11 +96,57 @@ class FakeAdapter:
     def list_images(self, *, gpu_model):
         return list(self.images)
 
-    def search_candidates(self, *, gpu_model, count, region=None):
+    def search_candidates(
+        self,
+        *,
+        gpu_model,
+        count,
+        region=None,
+        machine_ids=(),
+        min_vram_gb=None,
+        min_ram_gb=None,
+        min_cuda=None,
+        max_card_price=None,
+    ):
         self.regions.append(region)
-        return [
-            item for item in self.candidates if item.free >= count
-        ]
+        self.constraint_calls.append(
+            {
+                "machine_ids": tuple(machine_ids),
+                "min_vram_gb": min_vram_gb,
+                "min_ram_gb": min_ram_gb,
+                "min_cuda": min_cuda,
+                "max_card_price": max_card_price,
+            }
+        )
+        result = []
+        for item in self.candidates:
+            if item.free < count:
+                continue
+            if machine_ids and item.machine_id not in machine_ids:
+                continue
+            if min_vram_gb is not None and (
+                item.gpu_memory_gb is None
+                or item.gpu_memory_gb < min_vram_gb
+            ):
+                continue
+            extra = item.extra or {}
+            if min_ram_gb is not None:
+                mem = extra.get("mem_per_gpu")
+                if not isinstance(mem, int) or mem / 1024 ** 3 < min_ram_gb:
+                    continue
+            if min_cuda is not None:
+                supported = cuda_version(
+                    extra.get("highest_cuda_version")
+                )
+                if supported is None or supported < cuda_version(min_cuda):
+                    continue
+            if max_card_price is not None and (
+                item.price_per_hour is None
+                or item.price_per_hour > max_card_price
+            ):
+                continue
+            result.append(item)
+        return result
 
     def preview_order(self, *, machine_id, count):
         self.preview_calls.append((machine_id, count))
@@ -362,6 +431,219 @@ class BuyServiceTests(unittest.TestCase):
         self.assertEqual(
             adapter.created[0]["price_info"]["origin_price"],
             4500,
+        )
+
+    def test_prepare_buy_honors_machine_ids(self):
+        adapter, store = self.make()
+        adapter.candidates = [
+            offer(machine_id="m-1"),
+            offer(machine_id="m-2"),
+        ]
+        plan = prepare_buy(
+            adapter,
+            store,
+            gpu_model="RTX 4090",
+            count=1,
+            image_id="base:img",
+            max_hourly=5,
+            constraints=BuyConstraints(machine_ids=("m-2",)),
+            clock=clock(),
+        )
+        self.assertEqual(plan.offer.machine_id, "m-2")
+
+    def test_prepare_buy_honors_hardware_constraints(self):
+        adapter, store = self.make()
+        adapter.candidates = [
+            offer(
+                machine_id="m-1",
+                price=2.5,
+                vram=16,
+                mem=16 * 1024 ** 3,
+                cuda="11.8",
+            ),
+            offer(
+                machine_id="m-2",
+                price=2.0,
+                vram=24,
+                mem=32 * 1024 ** 3,
+                cuda="12.8",
+            ),
+        ]
+        plan = prepare_buy(
+            adapter,
+            store,
+            gpu_model="RTX 4090",
+            count=1,
+            image_id="base:img",
+            max_hourly=5,
+            constraints=BuyConstraints(
+                machine_ids=("m-1", "m-2"),
+                min_vram_gb=24,
+                min_ram_gb=32,
+                min_cuda="12.0",
+                max_card_price=2.0,
+            ),
+            clock=clock(),
+        )
+        self.assertEqual(plan.offer.machine_id, "m-2")
+        self.assertEqual(
+            adapter.constraint_calls[0],
+            {
+                "machine_ids": ("m-1", "m-2"),
+                "min_vram_gb": 24,
+                "min_ram_gb": 32,
+                "min_cuda": "12.0",
+                "max_card_price": 2.0,
+            },
+        )
+
+    def test_prepare_buy_excludes_missing_metadata(self):
+        adapter, store = self.make()
+        candidate = replace(
+            offer(machine_id="m-1"),
+            extra={"mem_per_gpu": None},
+        )
+        adapter.candidates = [candidate]
+        with self.assertRaises(NoCandidateError):
+            prepare_buy(
+                adapter,
+                store,
+                gpu_model="RTX 4090",
+                count=1,
+                image_id="base:img",
+                max_hourly=5,
+                constraints=BuyConstraints(min_ram_gb=32),
+                clock=clock(),
+            )
+
+    def test_count_two_checks_card_price(self):
+        adapter, store = self.make()
+        adapter.candidates = [offer(price=2.5)]
+        with self.assertRaises(NoCandidateError):
+            prepare_buy(
+                adapter,
+                store,
+                gpu_model="RTX 4090",
+                count=2,
+                image_id="base:img",
+                max_hourly=10,
+                constraints=BuyConstraints(max_card_price=2.0),
+                clock=clock(),
+            )
+
+    def test_count_two_checks_order_total(self):
+        adapter, store = self.make()
+        adapter.candidates = [offer(price=2.5)]
+        adapter.quote = AutoDLQuote({"origin_price": 5000}, 5.0)
+        with self.assertRaises(NoCandidateError):
+            prepare_buy(
+                adapter,
+                store,
+                gpu_model="RTX 4090",
+                count=2,
+                image_id="base:img",
+                max_hourly=4.0,
+                constraints=BuyConstraints(max_card_price=3.0),
+                clock=clock(),
+            )
+
+    def test_count_two_passes_both_caps(self):
+        adapter, store = self.make()
+        adapter.candidates = [offer(price=2.5)]
+        adapter.quote = AutoDLQuote({"origin_price": 5000}, 5.0)
+        plan = prepare_buy(
+            adapter,
+            store,
+            gpu_model="RTX 4090",
+            count=2,
+            image_id="base:img",
+            max_hourly=5.0,
+            constraints=BuyConstraints(max_card_price=2.5),
+            clock=clock(),
+        )
+        self.assertEqual(plan.offer.machine_id, "m-1")
+        self.assertAlmostEqual(plan.quote.hourly_total, 5.0)
+
+    def test_execute_rechecks_card_price(self):
+        adapter, store = self.make()
+        adapter.candidates = [offer(price=2.0)]
+        constraints = BuyConstraints(max_card_price=2.0)
+        plan = prepare_buy(
+            adapter,
+            store,
+            gpu_model="RTX 4090",
+            count=1,
+            image_id="base:img",
+            max_hourly=5,
+            constraints=constraints,
+            clock=clock(),
+        )
+        adapter.candidates = [offer(price=2.5)]
+        with self.assertRaises(NoCandidateError):
+            execute_buy(
+                adapter,
+                store,
+                plan,
+                max_hourly=5,
+                constraints=constraints,
+                clock=clock(),
+            )
+        self.assertEqual(adapter.created, [])
+        self.assertEqual(store.all(), [])
+
+    def test_execute_rechecks_order_total(self):
+        adapter, store = self.make()
+        plan = prepare_buy(
+            adapter,
+            store,
+            gpu_model="RTX 4090",
+            count=1,
+            image_id="base:img",
+            max_hourly=5,
+            clock=clock(),
+        )
+        adapter.quote = AutoDLQuote({"origin_price": 6000}, 6.0)
+        with self.assertRaises(NoCandidateError):
+            execute_buy(
+                adapter, store, plan, max_hourly=5, clock=clock()
+            )
+        self.assertEqual(adapter.created, [])
+
+    def test_execute_passes_constraints_to_search(self):
+        adapter, store = self.make()
+        constraints = BuyConstraints(
+            machine_ids=("m-1",),
+            min_ram_gb=32,
+            max_card_price=3.0,
+        )
+        plan = prepare_buy(
+            adapter,
+            store,
+            gpu_model="RTX 4090",
+            count=1,
+            image_id="base:img",
+            max_hourly=5,
+            constraints=constraints,
+            clock=clock(),
+        )
+        adapter.constraint_calls.clear()
+        execute_buy(
+            adapter,
+            store,
+            plan,
+            max_hourly=5,
+            constraints=constraints,
+            clock=clock(),
+        )
+        self.assertEqual(
+            adapter.constraint_calls[0],
+            {
+                "machine_ids": ("m-1",),
+                "min_vram_gb": None,
+                "min_ram_gb": 32,
+                "min_cuda": None,
+                "max_card_price": 3.0,
+            },
         )
 
     def test_ledger_exists_inside_create(self):
