@@ -39,6 +39,14 @@ def make_adapter(responses, token="tok", clock=None, token_file=None):
 
 
 class MetadataTests(unittest.TestCase):
+    def test_declares_purchase_and_instances(self):
+        caps = AutoDLAdapter(token="x").capabilities
+        self.assertFalse(caps.read_only)
+        self.assertTrue(caps.purchase)
+        self.assertTrue(caps.instances)
+        self.assertFalse(caps.stop)
+        self.assertFalse(caps.ttl)
+
     def test_list_models_parses_fixture(self):
         fixture = json.loads(
             (FIXTURES / "autodl_gpu_type.json").read_text(encoding="utf-8")

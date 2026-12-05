@@ -93,7 +93,9 @@ class AutoDLAdapter:
         "User-Agent": "cloudgpu/0.1",
     }
     capabilities = AdapterCapabilities(
-        read_only=True,
+        read_only=False,
+        purchase=True,
+        instances=True,
         machine_level=True,
         region=True,
         price=True,

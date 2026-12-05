@@ -37,10 +37,27 @@ class GpuOfferTests(unittest.TestCase):
         caps = AdapterCapabilities()
         self.assertTrue(caps.read_only)
         self.assertFalse(caps.purchase)
+        self.assertFalse(caps.instances)
+        self.assertFalse(caps.stop)
+        self.assertFalse(caps.ttl)
         self.assertFalse(caps.machine_level)
         self.assertFalse(caps.region)
         self.assertFalse(caps.price)
         self.assertFalse(caps.total)
+
+    def test_capabilities_accepts_write_flags(self):
+        caps = AdapterCapabilities(
+            read_only=False,
+            purchase=True,
+            instances=True,
+            stop=True,
+            ttl=True,
+        )
+        self.assertFalse(caps.read_only)
+        self.assertTrue(caps.purchase)
+        self.assertTrue(caps.instances)
+        self.assertTrue(caps.stop)
+        self.assertTrue(caps.ttl)
 
 
 class FilterOffersTests(unittest.TestCase):

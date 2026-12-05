@@ -10,6 +10,9 @@ class AdapterCapabilities:
 
     read_only: bool = True
     purchase: bool = False
+    instances: bool = False
+    stop: bool = False
+    ttl: bool = False
     machine_level: bool = False
     region: bool = False
     price: bool = False
