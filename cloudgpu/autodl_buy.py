@@ -30,6 +30,7 @@ class BuyPlan:
     quote: object
     instance_name: str
     region: object = None
+    constraints: BuyConstraints = BuyConstraints()
 
 
 @dataclass(frozen=True)
@@ -128,6 +129,7 @@ def prepare_buy(
             quote=quote,
             instance_name=name,
             region=region,
+            constraints=constraints,
         )
 
     raise NoCandidateError(
@@ -146,6 +148,8 @@ def execute_buy(
 ):
     if max_hourly is None or max_hourly <= 0:
         raise ValueError("--execute 必须提供 --max-hourly")
+    if constraints is None:
+        constraints = getattr(plan, "constraints", None)
     if constraints is None:
         constraints = BuyConstraints()
     blocking = store.blocking()

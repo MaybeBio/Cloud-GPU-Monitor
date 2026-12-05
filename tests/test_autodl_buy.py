@@ -646,6 +646,46 @@ class BuyServiceTests(unittest.TestCase):
             },
         )
 
+    def test_execute_inherits_plan_constraints(self):
+        adapter, store = self.make()
+        adapter.candidates = [
+            offer(machine_id="m-1"),
+            offer(machine_id="m-2", price=2.0),
+        ]
+        plan = prepare_buy(
+            adapter,
+            store,
+            gpu_model="RTX 4090",
+            count=1,
+            image_id="base:img",
+            max_hourly=5,
+            constraints=BuyConstraints(
+                machine_ids=("m-2",),
+                max_card_price=2.0,
+            ),
+            clock=clock(),
+        )
+        self.assertEqual(plan.offer.machine_id, "m-2")
+        self.assertEqual(plan.constraints.machine_ids, ("m-2",))
+        self.assertEqual(plan.constraints.max_card_price, 2.0)
+
+        adapter.candidates = [
+            offer(machine_id="m-2", price=2.5)
+        ]
+        adapter.constraint_calls.clear()
+        with self.assertRaises(NoCandidateError):
+            execute_buy(
+                adapter, store, plan, max_hourly=5, clock=clock()
+            )
+        self.assertEqual(
+            adapter.constraint_calls[0]["machine_ids"], ("m-2",)
+        )
+        self.assertEqual(
+            adapter.constraint_calls[0]["max_card_price"], 2.0
+        )
+        self.assertEqual(adapter.created, [])
+        self.assertEqual(store.all(), [])
+
     def test_ledger_exists_inside_create(self):
         adapter, store = self.make()
         seen = []
