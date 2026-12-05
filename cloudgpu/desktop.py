@@ -46,6 +46,23 @@ def desktop_error_lines(state) -> list:
 def desktop_rows(state) -> list:
     rows = []
     for row in snapshot_rows(state.snapshot):
+        extra = row.get("extra") or {}
+        plans = extra.get("price_plans") or []
+        month = next(
+            (
+                plan.get("price")
+                for plan in plans
+                if plan.get("unit") == "month"
+            ),
+            None,
+        )
+        status = row.get("target_status") or {}
+        if status.get("stale"):
+            status_text = "过期"
+        elif status.get("error_count"):
+            status_text = "错误"
+        else:
+            status_text = "正常"
         rows.append(
             (
                 row["target"],
@@ -54,6 +71,8 @@ def desktop_rows(state) -> list:
                 row["region"] or "-",
                 format_free(row["free"], row["total"]),
                 format_price(row["price_per_hour"]),
+                format_price(month),
+                status_text,
                 (
                     f"{row['gpu_memory_gb']}G"
                     if row["gpu_memory_gb"] is not None
@@ -62,6 +81,56 @@ def desktop_rows(state) -> list:
             )
         )
     return rows
+
+
+def desktop_detail_lines(item, row=None) -> list:
+    offer = item.offer
+    extra = offer.extra or {}
+    status = (row or {}).get("target_status") or {}
+    lines = [
+        f"Target: {item.target}",
+        f"平台: {offer.platform}",
+        f"类型: {offer.service_kind or '-'}",
+        f"型号: {offer.gpu_model}",
+        f"地区: {offer.region or '-'}",
+        f"空闲/总量: {format_free(offer.free, offer.total)}",
+        f"机器: {offer.machine_id or '-'}",
+        f"最后成功: {status.get('last_success_at') or '-'}",
+        f"错误次数: {status.get('error_count', 0)}",
+    ]
+    if status.get("last_error"):
+        lines.append(f"最近错误: {status['last_error']}")
+    plans = extra.get("price_plans") or []
+    for plan in plans:
+        unit = {
+            "hour": "按量/时", "day": "包日", "week": "包周",
+            "month": "包月", "year": "包年",
+        }.get(plan.get("unit"), plan.get("unit", ""))
+        lines.append(f"{unit}: {format_price(plan.get('price'))}")
+    for key, label in (
+        ("price_per_month", "整机月价"),
+        ("gpu_num", "整机 GPU"),
+        ("cpu_name", "CPU"),
+        ("memory_gb", "内存"),
+        ("disk", "磁盘"),
+        ("nic", "网卡"),
+        ("channel", "渠道"),
+        ("driver_version", "驱动"),
+        ("highest_cuda_version", "CUDA"),
+    ):
+        value = extra.get(key)
+        if value is None:
+            continue
+        if key == "price_per_month":
+            value = format_price(value)
+        elif key == "memory_gb":
+            value = f"{value}G"
+        elif key == "gpu_num":
+            value = f"{value} 张"
+        lines.append(f"{label}: {value}")
+    if offer.url:
+        lines.append(f"链接: {offer.url}")
+    return lines
 
 
 def main(argv=None) -> int:
@@ -140,16 +209,18 @@ class DesktopApp:
 
         columns = (
             "target", "platform", "gpu", "region",
-            "free", "price", "vram",
+            "free", "price", "month", "state", "vram",
         )
         headings = (
-            ("target", "Target", 160),
-            ("platform", "平台", 100),
-            ("gpu", "型号", 240),
-            ("region", "地区", 120),
-            ("free", "空闲", 80),
-            ("price", "价格/时", 90),
-            ("vram", "显存", 70),
+            ("target", "Target", 140),
+            ("platform", "平台", 90),
+            ("gpu", "型号", 220),
+            ("region", "地区", 100),
+            ("free", "空闲", 70),
+            ("price", "按量/时", 80),
+            ("month", "包月", 90),
+            ("state", "状态", 60),
+            ("vram", "显存", 60),
         )
         self.tree = ttk.Treeview(
             root, columns=columns, show="headings"
@@ -158,6 +229,9 @@ class DesktopApp:
             self.tree.heading(key, text=label)
             self.tree.column(key, width=width, anchor="w")
         self.tree.pack(fill="both", expand=True, padx=10)
+        self.tree.bind(
+            "<<TreeviewSelect>>", self._show_detail
+        )
 
         self.status = tk.StringVar(value="等待第一次刷新…")
         tk.Label(
@@ -171,6 +245,14 @@ class DesktopApp:
             root, height=6, wrap="word", state="disabled"
         )
         self.errors.pack(fill="x", padx=10, pady=(0, 8))
+
+        tk.Label(
+            root, text="选中详情", anchor="w"
+        ).pack(fill="x", padx=10)
+        self.detail = tk.Text(
+            root, height=8, wrap="word", state="disabled"
+        )
+        self.detail.pack(fill="x", padx=10, pady=(0, 8))
 
         self.service.start()
         self._poll()
@@ -196,16 +278,38 @@ class DesktopApp:
     def _render(self, state) -> None:
         for item in self.tree.get_children():
             self.tree.delete(item)
-        for row in desktop_rows(state):
-            self.tree.insert("", "end", values=row)
+        self._items = list(
+            state.snapshot.items if state.snapshot else ()
+        )
+        for index, row in enumerate(desktop_rows(state)):
+            self.tree.insert("", "end", values=row, iid=str(index))
 
         self.status.set(desktop_status(state))
+        self._show_detail()
 
         lines = desktop_error_lines(state)
         self.errors.configure(state="normal")
         self.errors.delete("1.0", "end")
         self.errors.insert("1.0", "\n".join(lines))
         self.errors.configure(state="disabled")
+
+    def _show_detail(self, event=None) -> None:
+        lines = []
+        selection = self.tree.selection()
+        if selection:
+            index = int(selection[0])
+            if 0 <= index < len(self._items):
+                rows = snapshot_rows(
+                    self.service.state().snapshot
+                )
+                row = rows[index] if index < len(rows) else None
+                lines = desktop_detail_lines(
+                    self._items[index], row
+                )
+        self.detail.configure(state="normal")
+        self.detail.delete("1.0", "end")
+        self.detail.insert("1.0", "\n".join(lines))
+        self.detail.configure(state="disabled")
 
     def close(self) -> None:
         self.closed = True

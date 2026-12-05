@@ -9,6 +9,7 @@ from unittest.mock import patch
 from cloudgpu.cli import main
 from cloudgpu.dashboard import DashboardState
 from cloudgpu.desktop import (
+    desktop_detail_lines,
     desktop_error_lines,
     desktop_rows,
     desktop_status,
@@ -16,6 +17,7 @@ from cloudgpu.desktop import (
 )
 from cloudgpu.models import GpuOffer
 from cloudgpu.snapshot import Snapshot, SnapshotItem
+from cloudgpu.dashboard import snapshot_rows
 
 
 def state(price=2.5):
@@ -57,6 +59,8 @@ class DesktopRowsTests(unittest.TestCase):
                 "西北B区",
                 "1/8",
                 "¥2.50",
+                "-",
+                "正常",
                 "24G",
             ),
         )
@@ -67,6 +71,44 @@ class DesktopRowsTests(unittest.TestCase):
     def test_price_none(self):
         rows = desktop_rows(state(price=None))
         self.assertEqual(rows[0][5], "-")
+
+    def test_bms_month_price_and_detail(self):
+        from dataclasses import replace
+
+        current = state()
+        offer = replace(
+            current.snapshot.items[0].offer,
+            service_kind="bms",
+            price_per_hour=None,
+            charge_type="monthly",
+            extra={
+                "price_per_month": 3999.0,
+                "gpu_num": 8,
+                "nic": "25G *2",
+                "channel": "gic",
+                "price_plans": [{
+                    "unit": "month",
+                    "price": 3999.0,
+                    "original": 3999.0,
+                    "member": None,
+                    "scope": "machine",
+                    "raw": {},
+                }],
+            },
+        )
+        snap = Snapshot(
+            (SnapshotItem("a", offer),), (), "t", 1, 1
+        )
+        rows = desktop_rows(DashboardState(snap, None, "a", "b", False))
+        self.assertEqual(rows[0][5], "-")
+        self.assertEqual(rows[0][6], "¥3999.00")
+        text = "\n".join(
+            desktop_detail_lines(
+                snap.items[0], snapshot_rows(snap)[0]
+            )
+        )
+        self.assertIn("整机月价", text)
+        self.assertIn("网卡", text)
 
     def test_error_lines(self):
         current = state()
