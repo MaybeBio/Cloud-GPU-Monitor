@@ -23,6 +23,8 @@ from cloudgpu.errors import (
 )
 from cloudgpu.grab_store import GrabRun
 from cloudgpu.lock import FileLock, LockError
+from cloudgpu.notify import AlertEvent
+from cloudgpu.watch import _credential_hint
 
 RECONCILE_INTERVAL = 30.0
 
@@ -316,6 +318,7 @@ def run_execute(
             order_store,
             grab_store,
             options,
+            notifier=notifier,
             sleeper=sleeper,
             clock=clock,
             random_func=random_func,
@@ -331,6 +334,7 @@ def _execute_loop(
     grab_store,
     options,
     *,
+    notifier=None,
     sleeper,
     clock,
     random_func,
@@ -370,6 +374,13 @@ def _execute_loop(
             clock=clock,
         )
         if code is not None:
+            _notify_resume(
+                notifier,
+                order_store,
+                grab_store,
+                options,
+                code,
+            )
             return code
         existing = grab_store.load(options.target)
         blocking = order_store.blocking()
@@ -423,9 +434,14 @@ def _execute_loop(
             "autodl orders --reconcile",
             file=sys.stderr,
         )
+        _notify(
+            notifier,
+            _review_event(options, instance_name),
+        )
         return 4
 
     cycles = 0
+    stop_reason = None
     while max_cycles is None or cycles < max_cycles:
         cycles += 1
         now_dt = _as_utc(clock())
@@ -433,11 +449,19 @@ def _execute_loop(
             options.deadline is not None
             and now_dt >= options.deadline
         ):
+            stop_reason = (
+                "已到截止时间 "
+                f"{options.deadline.isoformat()}"
+            )
             break
         if (
             options.max_attempts is not None
             and attempts >= options.max_attempts
         ):
+            stop_reason = (
+                "已达到最大尝试次数 "
+                f"{options.max_attempts}"
+            )
             break
         now = _iso(now_dt)
         if created_at is None:
@@ -454,10 +478,15 @@ def _execute_loop(
         except BuyBlockedError as exc:
             save("review", f"存在未解决订单: {exc}")
             print(f"错误: {exc}", file=sys.stderr)
+            _notify(
+                notifier,
+                _review_event(options, instance_name),
+            )
             return 4
         except AuthFailedError as exc:
             save("paused", f"鉴权失败: {exc}")
             print(f"错误: {exc}", file=sys.stderr)
+            _notify(notifier, _paused_event())
             return 5
         except AdapterError as exc:
             save("paused", f"查询失败: {exc}")
@@ -520,6 +549,16 @@ def _execute_loop(
                     f"已确认延迟创建订单 {order_id}",
                     file=sys.stderr,
                 )
+                _notify(
+                    notifier,
+                    _created_event(
+                        options,
+                        instance_name,
+                        last_machine,
+                        last_price,
+                        _order_uuid(order_store, order_id),
+                    ),
+                )
                 return 0
             if outcome == "not_created":
                 order_id = None
@@ -545,6 +584,10 @@ def _execute_loop(
                 f"下单被拒绝，延迟创建待核对: {exc}",
                 order_id=order_id,
                 attempts_value=attempts,
+            )
+            _notify(
+                notifier,
+                _review_event(options, instance_name),
             )
             return 4
         except OrderUncertainError as exc:
@@ -580,8 +623,22 @@ def _execute_loop(
                     f"已确认创建订单 {order_id}",
                     file=sys.stderr,
                 )
+                _notify(
+                    notifier,
+                    _created_event(
+                        options,
+                        instance_name,
+                        last_machine,
+                        last_price,
+                        _order_uuid(order_store, order_id),
+                    ),
+                )
                 return 0
             # 结果不明时绝不自动判定未创建，保持 review。
+            _notify(
+                notifier,
+                _review_event(options, instance_name),
+            )
             return 4
         except BuyBlockedError as exc:
             save(
@@ -590,6 +647,10 @@ def _execute_loop(
                 attempts_value=attempts,
             )
             print(f"错误: {exc}", file=sys.stderr)
+            _notify(
+                notifier,
+                _review_event(options, instance_name),
+            )
             return 4
         except AuthFailedError as exc:
             save(
@@ -598,6 +659,7 @@ def _execute_loop(
                 attempts_value=attempts,
             )
             print(f"错误: {exc}", file=sys.stderr)
+            _notify(notifier, _paused_event())
             return 5
         except NoCandidateError as exc:
             save(
@@ -630,8 +692,23 @@ def _execute_loop(
             f"已创建订单 {order_id}，实例 {instance_name}",
             file=sys.stderr,
         )
+        _notify(
+            notifier,
+            _created_event(
+                options,
+                instance_name,
+                last_machine,
+                last_price,
+                result.instance_uuid,
+            ),
+        )
         return 0
 
+    if stop_reason is not None:
+        _notify(
+            notifier,
+            _stopped_event(options, stop_reason),
+        )
     return 0
 
 
@@ -1012,6 +1089,107 @@ def _save_run(
             updated_at=now,
         )
     )
+
+
+def _notify(notifier, event) -> None:
+    """通知失败只告警，绝不影响抢卡或改变退出码。"""
+    if notifier is None:
+        return
+    try:
+        notifier.send(event)
+    except Exception as exc:
+        print(f"通知失败: {exc}", file=sys.stderr)
+
+
+def _notify_resume(
+    notifier, order_store, grab_store, options, code
+) -> None:
+    try:
+        run = grab_store.load(options.target)
+    except Exception:
+        run = None
+    if code == 0:
+        if run is not None and run.phase == "success":
+            _notify(
+                notifier,
+                _created_event(
+                    options,
+                    run.instance_name,
+                    run.last_machine,
+                    run.last_price,
+                    _order_uuid(order_store, run.order_id),
+                ),
+            )
+        return
+    name = run.instance_name if run is not None else None
+    if code == 4:
+        _notify(
+            notifier,
+            _review_event(options, name),
+        )
+    elif code == 5:
+        _notify(notifier, _paused_event())
+
+
+def _created_event(
+    options, instance_name, machine, price, instance_uuid
+) -> AlertEvent:
+    price_text = (
+        f"¥{price:.2f}/小时"
+        if isinstance(price, (int, float))
+        else "未知"
+    )
+    body = (
+        f"实例 {instance_name}\n"
+        f"机器 {machine}\n"
+        f"GPU {options.gpu_model} × {options.count}\n"
+        f"小时价 {price_text}\n"
+        f"实例 UUID {instance_uuid or '未知'}"
+    )
+    return AlertEvent(
+        "created",
+        f"AutoDL 抢卡成功 {instance_name}",
+        body,
+    )
+
+
+def _review_event(options, instance_name) -> AlertEvent:
+    name = instance_name or "未知"
+    body = (
+        f"实例 {name} 需要人工核对\n"
+        "下一步: cloudgpu autodl orders --reconcile"
+    )
+    return AlertEvent(
+        "review",
+        f"AutoDL 抢卡待核对 {name}",
+        body,
+    )
+
+
+def _paused_event() -> AlertEvent:
+    body = (
+        "鉴权失败，抢卡已暂停\n"
+        f"{_credential_hint('autodl')}"
+    )
+    return AlertEvent("paused", "AutoDL 抢卡已暂停", body)
+
+
+def _stopped_event(options, reason) -> AlertEvent:
+    return AlertEvent(
+        "stopped",
+        f"AutoDL 抢卡停止 {options.target}",
+        reason,
+    )
+
+
+def _order_uuid(order_store, order_id):
+    if order_id is None:
+        return None
+    try:
+        row = order_store.get(order_id)
+    except Exception:
+        return None
+    return row.get("instance_uuid") if row else None
 
 
 def _as_utc(value: datetime) -> datetime:

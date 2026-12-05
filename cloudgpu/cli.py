@@ -630,21 +630,29 @@ def build_parser() -> argparse.ArgumentParser:
         help="reset: 清理无阻塞订单的抢卡状态",
     )
     grab.add_argument(
-        "--image", default=None, metavar="ID"
+        "--image", default=None, metavar="ID",
+        help="下单镜像 ID（也可在 target.grab.image 配置）",
     )
     grab.add_argument(
-        "--count", type=int, default=None, metavar="N"
+        "--count", type=int, default=None, metavar="N",
+        help="同机需要的卡数，默认 1",
     )
     grab.add_argument(
-        "--max-hourly", type=float, default=None, metavar="N"
+        "--max-hourly", type=float, default=None, metavar="N",
+        help="可接受的每小时总价上限，--execute 必填",
     )
     grab.add_argument(
-        "--max-attempts", type=int, default=None, metavar="N"
+        "--max-attempts", type=int, default=None, metavar="N",
+        help="最大下单尝试次数，与 --deadline 至少给一个",
     )
-    grab.add_argument("--deadline", default=None)
+    grab.add_argument(
+        "--deadline", default=None,
+        help="停止抢卡的 ISO8601 截止时间（需带时区）",
+    )
     grab.add_argument(
         "--interval", type=float, default=None,
         metavar="SECONDS",
+        help="轮询间隔秒数，最小 5",
     )
     grab_mode = grab.add_mutually_exclusive_group()
     grab_mode.add_argument(
@@ -2082,7 +2090,7 @@ def _run_grab(args, *, adapter=None, env=None) -> int:
             return 2
         except AuthFailedError as exc:
             print(f"错误: {exc}", file=sys.stderr)
-            return 3
+            return 5
         except (BuyBlockedError, ValueError) as exc:
             print(f"错误: {exc}", file=sys.stderr)
             return 2
@@ -2101,6 +2109,30 @@ def _run_grab(args, *, adapter=None, env=None) -> int:
                 file=sys.stderr,
             )
             return 2
+        target_config = next(
+            (
+                item
+                for item in config.targets
+                if item.name == args.target
+            ),
+            None,
+        )
+        notify_names = (
+            target_config.notify
+            if target_config is not None
+            and target_config.notify is not None
+            else config.notify
+        )
+        try:
+            notifier = CompositeNotifier(
+                build_notifiers(
+                    notify_names,
+                    env=resolved_env,
+                )
+            )
+        except NotifierConfigError as exc:
+            print(f"错误: {exc}", file=sys.stderr)
+            return 2
         grab_store = GrabStore(
             resolved_env.get("CLOUDGPU_GRAB_DB")
         )
@@ -2109,6 +2141,7 @@ def _run_grab(args, *, adapter=None, env=None) -> int:
             store,
             grab_store,
             options,
+            notifier=notifier,
             lock_path=resolved_env.get(
                 "CLOUDGPU_GRAB_LOCK"
             ),
@@ -2121,7 +2154,7 @@ def _run_grab(args, *, adapter=None, env=None) -> int:
         return 2
     except AuthFailedError as exc:
         print(f"错误: {exc}", file=sys.stderr)
-        return 3
+        return 5
     except (BuyBlockedError, ValueError) as exc:
         print(f"错误: {exc}", file=sys.stderr)
         return 2

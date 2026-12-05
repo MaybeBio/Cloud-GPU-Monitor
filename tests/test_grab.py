@@ -1,6 +1,8 @@
+import io
 import json
 import tempfile
 import unittest
+from contextlib import redirect_stderr
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -125,6 +127,19 @@ class FakeAdapter:
 
     def list_instances(self, *, name=""):
         return []
+
+
+class RecordingNotifier:
+    name = "recording"
+
+    def __init__(self, error=None):
+        self.events = []
+        self._error = error
+
+    def send(self, event):
+        if self._error is not None:
+            raise self._error
+        self.events.append(event)
 
 
 class FakeTime:
@@ -1543,6 +1558,158 @@ class ExecuteModeTests(unittest.TestCase):
         )
         self.assertEqual(code, 0)
         self.assertEqual(adapter.write_calls, [])
+
+    def test_execute_success_sends_created_notification(self):
+        adapter = FakeAdapter()
+        notifier = RecordingNotifier()
+        orders = self.order_store()
+        code = self.execute(
+            adapter,
+            orders,
+            self.grab_store(),
+            self.options(max_attempts=1),
+            max_cycles=1,
+            notifier=notifier,
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(len(notifier.events), 1)
+        event = notifier.events[0]
+        self.assertEqual(event.kind, "created")
+        self.assertIn("m-1", event.body)
+        self.assertIn("RTX 4090", event.body)
+        self.assertIn("4.20", event.body)
+        self.assertIn("u-1", event.body)
+        self.assertIn(orders.all()[0]["instance_name"], event.body)
+
+    def test_execute_unknown_sends_review_notification(self):
+        adapter = FakeAdapter()
+        adapter.create_error = OrderUncertainError("timeout")
+        adapter.list_instances = lambda *, name="": []
+        notifier = RecordingNotifier()
+        orders = self.order_store()
+        code = self.execute(
+            adapter,
+            orders,
+            self.grab_store(),
+            self.options(max_attempts=2),
+            max_cycles=1,
+            notifier=notifier,
+        )
+        self.assertEqual(code, 4)
+        review = [
+            event
+            for event in notifier.events
+            if event.kind == "review"
+        ]
+        self.assertEqual(len(review), 1)
+        self.assertIn(
+            "cloudgpu autodl orders --reconcile",
+            review[0].body,
+        )
+        self.assertIn(
+            orders.all()[0]["instance_name"], review[0].body
+        )
+
+    def test_execute_auth_failure_sends_paused_without_token(self):
+        token = "secret-token-value"
+        adapter = FakeAdapter()
+        adapter.create_error = AuthFailedError(token)
+        notifier = RecordingNotifier()
+        code = self.execute(
+            adapter,
+            self.order_store(),
+            self.grab_store(),
+            self.options(max_attempts=1),
+            max_cycles=1,
+            notifier=notifier,
+        )
+        self.assertEqual(code, 5)
+        paused = [
+            event
+            for event in notifier.events
+            if event.kind == "paused"
+        ]
+        self.assertEqual(len(paused), 1)
+        self.assertIn("token", paused[0].body)
+        self.assertNotIn(token, paused[0].body)
+
+    def test_execute_attempt_exhaustion_sends_stopped(self):
+        store = self.grab_store()
+        store.save(
+            GrabRun(
+                target="a",
+                phase="waiting",
+                instance_name=None,
+                order_id=None,
+                image_id="base:img",
+                count=1,
+                max_hourly=5.0,
+                attempts=2,
+                consecutive_errors=0,
+                last_machine=None,
+                last_price=None,
+                message="",
+                created_at="2026-12-05T00:00:00Z",
+                updated_at="2026-12-05T00:00:00Z",
+            )
+        )
+        notifier = RecordingNotifier()
+        code = self.execute(
+            FakeAdapter(),
+            self.order_store(),
+            store,
+            self.options(max_attempts=2),
+            max_cycles=2,
+            notifier=notifier,
+        )
+        self.assertEqual(code, 0)
+        stopped = [
+            event
+            for event in notifier.events
+            if event.kind == "stopped"
+        ]
+        self.assertEqual(len(stopped), 1)
+        self.assertIn("尝试", stopped[0].body)
+
+    def test_execute_deadline_exhaustion_sends_stopped(self):
+        notifier = RecordingNotifier()
+        code = self.execute(
+            FakeAdapter(),
+            self.order_store(),
+            self.grab_store(),
+            self.options(
+                max_attempts=1,
+                deadline="2020-01-01T00:00:00Z",
+            ),
+            max_cycles=2,
+            notifier=notifier,
+        )
+        self.assertEqual(code, 0)
+        stopped = [
+            event
+            for event in notifier.events
+            if event.kind == "stopped"
+        ]
+        self.assertEqual(len(stopped), 1)
+        self.assertIn("截止", stopped[0].body)
+
+    def test_notifier_error_does_not_change_exit_code(self):
+        notifier = RecordingNotifier(error=RuntimeError("push down"))
+        adapter = FakeAdapter()
+        orders = self.order_store()
+        err = io.StringIO()
+        with redirect_stderr(err):
+            code = self.execute(
+                adapter,
+                orders,
+                self.grab_store(),
+                self.options(max_attempts=1),
+                max_cycles=1,
+                notifier=notifier,
+            )
+        self.assertEqual(code, 0)
+        self.assertEqual(len(adapter.created), 1)
+        self.assertIn("通知失败", err.getvalue())
 
     def test_execute_respects_existing_attempt_budget(self):
         store = self.grab_store()

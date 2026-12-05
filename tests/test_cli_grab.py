@@ -10,6 +10,7 @@ import cloudgpu.cli as cli_module
 from cloudgpu import grab as grab_module
 from cloudgpu.adapters.autodl import AutoDLImage, AutoDLQuote
 from cloudgpu.cli import main
+from cloudgpu.errors import AuthFailedError
 from cloudgpu.grab_store import GrabRun, GrabStore
 from cloudgpu.lock import FileLock
 from cloudgpu.models import AdapterCapabilities, GpuOffer
@@ -121,6 +122,16 @@ def run_cli(argv, adapter, env):
     with redirect_stdout(out), redirect_stderr(err):
         code = main(argv, adapter=adapter, env=env)
     return code, out.getvalue(), err.getvalue()
+
+
+class RecordingNotifier:
+    name = "recording"
+
+    def __init__(self):
+        self.events = []
+
+    def send(self, event):
+        self.events.append(event)
 
 
 class GrabCliTests(unittest.TestCase):
@@ -250,6 +261,96 @@ class GrabCliTests(unittest.TestCase):
         self.assertEqual(row.phase, "waiting")
         self.assertEqual(row.attempts, 0)
         self.assertEqual(row.last_machine, "m-1")
+
+    def test_execute_builds_target_specific_notifier(self):
+        config = machine_config(
+            grab={"image": "base:img", "max_hourly": 5},
+            notify=["terminal"],
+        )
+        config["notify"] = ["serverchan"]
+        fake = self.make(config)
+        notifier = RecordingNotifier()
+        seen = {}
+
+        def fake_build(names, **kwargs):
+            seen["names"] = tuple(names)
+            return [notifier]
+
+        with mock.patch.object(
+            cli_module, "build_notifiers", side_effect=fake_build
+        ), mock.patch.object(
+            cli_module, "run_execute", return_value=0
+        ) as run_execute:
+            code, _, err = run_cli(
+                self.args(
+                    "--execute", "--max-attempts", "1"
+                ),
+                fake,
+                self.env,
+            )
+        self.assertEqual(code, 0, err)
+        self.assertEqual(seen["names"], ("terminal",))
+        self.assertIsNotNone(
+            run_execute.call_args.kwargs["notifier"]
+        )
+
+    def test_execute_falls_back_to_config_notify(self):
+        config = machine_config(
+            grab={"image": "base:img", "max_hourly": 5}
+        )
+        config["notify"] = ["wxpusher"]
+        fake = self.make(config)
+        seen = {}
+
+        def fake_build(names, **kwargs):
+            seen["names"] = tuple(names)
+            return []
+
+        with mock.patch.object(
+            cli_module, "build_notifiers", side_effect=fake_build
+        ), mock.patch.object(
+            cli_module, "run_execute", return_value=0
+        ):
+            code, _, err = run_cli(
+                self.args(
+                    "--execute", "--max-attempts", "1"
+                ),
+                fake,
+                self.env,
+            )
+        self.assertEqual(code, 0, err)
+        self.assertEqual(seen["names"], ("wxpusher",))
+
+    def test_plan_does_not_build_notifier(self):
+        fake = self.make(
+            machine_config(
+                grab={"image": "base:img", "max_hourly": 5}
+            )
+        )
+        with mock.patch.object(
+            cli_module, "build_notifiers"
+        ) as build:
+            code, _, err = run_cli(
+                self.args(), fake, self.env
+            )
+        self.assertEqual(code, 0, err)
+        build.assert_not_called()
+
+    def test_plan_auth_failure_exit_five(self):
+        fake = self.make(
+            machine_config(
+                grab={"image": "base:img", "max_hourly": 5}
+            )
+        )
+
+        def fail(*args, **kwargs):
+            raise AuthFailedError("expired")
+
+        fake.search_candidates = fail
+        code, _, _ = run_cli(
+            self.args(), fake, self.env
+        )
+        self.assertEqual(code, 5)
 
     def test_execute_requires_attempt_cap(self):
         fake = self.make(
