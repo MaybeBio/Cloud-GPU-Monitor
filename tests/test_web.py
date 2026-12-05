@@ -9,7 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from cloudgpu.cli import main
-from cloudgpu.dashboard import DashboardState
+from cloudgpu.dashboard import DashboardState, snapshot_payload
 from cloudgpu.models import GpuOffer
 from cloudgpu.snapshot import Snapshot, SnapshotError, SnapshotItem
 from cloudgpu.web import (
@@ -109,6 +109,7 @@ class WebServerTests(unittest.TestCase):
             "min-free", "max-price", "sort-select",
             "interval-select", "stale-banner", "cards",
             "数据状态", "等待第一次刷新", "detail", "价格方案",
+            "AutoDL 余额", "balance-banner",
             "包日", "包周", "包月", "数据盘", "可扩容", "≤ ",
             "整机月价", "整机 GPU", "网卡", "渠道",
         ):
@@ -125,6 +126,28 @@ class WebServerTests(unittest.TestCase):
             "target_statuses",
         ):
             self.assertIn(label, text)
+
+    def test_balance_payload(self):
+        current = state()
+        state_with_balance = DashboardState(
+            current.snapshot,
+            current.last_error,
+            current.last_started_at,
+            current.last_finished_at,
+            current.refreshing,
+            current.paused,
+            current.last_success_at,
+            current.stale,
+            {"assets": 12.345, "voucher": 0, "min": 20, "low": True},
+            (),
+            None,
+        )
+        payload = snapshot_payload(state_with_balance)
+        self.assertTrue(payload["autodl_balance"]["low"])
+        self.assertAlmostEqual(
+            payload["autodl_balance"]["assets"], 12.345
+        )
+        self.assertIn("autodl_expiry", payload)
 
     def test_404(self):
         port = self.serve(FakeService(state()))

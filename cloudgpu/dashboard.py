@@ -5,6 +5,7 @@ import threading
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 
+from cloudgpu.errors import safe_error_text
 from cloudgpu.snapshot import collect_snapshot
 
 
@@ -18,6 +19,9 @@ class DashboardState:
     paused: bool = False
     last_success_at: object = None
     stale: bool = False
+    autodl_balance: object = None
+    autodl_expiry: tuple = ()
+    autodl_error: object = None
 
 
 class DashboardService:
@@ -43,6 +47,9 @@ class DashboardService:
         self._stop_event = threading.Event()
         self._paused_event = threading.Event()
         self._refresh_lock = threading.Lock()
+        self._autodl_lock = threading.Lock()
+        self._autodl_cache = (None, (), None)
+        self._autodl_cache_at = None
         self._thread = None
 
     def refresh(self):
@@ -53,6 +60,9 @@ class DashboardService:
             with self._lock:
                 previous = self._state.snapshot
                 previous_success = self._state.last_success_at
+                previous_balance = self._state.autodl_balance
+                previous_expiry = self._state.autodl_expiry
+                previous_autodl_error = self._state.autodl_error
                 self._state = DashboardState(
                     snapshot=previous,
                     last_error=self._state.last_error,
@@ -61,6 +71,9 @@ class DashboardService:
                     refreshing=True,
                     paused=self._state.paused,
                     last_success_at=self._state.last_success_at,
+                    autodl_balance=previous_balance,
+                    autodl_expiry=previous_expiry,
+                    autodl_error=previous_autodl_error,
                 )
             try:
                 snapshot = collect_snapshot(
@@ -80,6 +93,9 @@ class DashboardService:
                         last_success_at=(
                             self._state.last_success_at
                         ),
+                        autodl_balance=previous_balance,
+                        autodl_expiry=previous_expiry,
+                        autodl_error=previous_autodl_error,
                     )
                 return None
             finished_at = self._clock()
@@ -90,6 +106,9 @@ class DashboardService:
             all_failed = (
                 snapshot.targets_total > 0
                 and snapshot.targets_ok == 0
+            )
+            balance, expiry, balance_error = (
+                self._refresh_autodl(finished_at)
             )
             with self._lock:
                 self._state = DashboardState(
@@ -107,12 +126,85 @@ class DashboardService:
                         if all_failed else finished
                     ),
                     stale=False,
+                    autodl_balance=balance,
+                    autodl_expiry=expiry,
+                    autodl_error=balance_error,
                 )
             if all_failed:
                 return None
             return snapshot
         finally:
             self._refresh_lock.release()
+
+    def _refresh_autodl(self, now):
+        settings = (
+            getattr(self.config, "platforms", {}) or {}
+        ).get("autodl") or {}
+        if not settings.get("show_balance"):
+            return None, (), None
+        cached_at = self._autodl_cache_at
+        if (
+            cached_at is not None
+            and (now - cached_at).total_seconds() < 300
+        ):
+            return self._autodl_cache
+        with self._autodl_lock:
+            cached_at = self._autodl_cache_at
+            if (
+                cached_at is not None
+                and (now - cached_at).total_seconds() < 300
+            ):
+                return self._autodl_cache
+            result = self._fetch_autodl(settings, now)
+            self._autodl_cache = result
+            self._autodl_cache_at = now
+            return result
+
+    def _fetch_autodl(self, settings, now):
+        adapter = (self.adapters or {}).get("autodl")
+        try:
+            if adapter is None:
+                from cloudgpu.adapters.autodl import AutoDLAdapter
+                adapter = AutoDLAdapter(
+                    token_file=settings.get("token_file"),
+                    env=self.env,
+                )
+            rows = adapter.list_instances()
+        except Exception as exc:
+            return (
+                None, (),
+                f"实例查询失败: {safe_error_text(exc)}",
+            )
+        if not rows:
+            return None, (), None
+        days = float(settings.get("expiry_days", 3))
+        expiring = tuple(
+            row for row in rows
+            if _deadline_within(row.deadline, days, now)
+        )
+        try:
+            wallet = adapter.wallet_balance()
+        except Exception as exc:
+            return (
+                None, expiring,
+                f"余额查询失败: {safe_error_text(exc)}",
+            )
+        assets = float(wallet["assets"]) / 1000
+        voucher = float(wallet["voucher_balance"]) / 1000
+        minimum = settings.get("min_balance")
+        return (
+            {
+                "assets": assets,
+                "voucher": voucher,
+                "min": minimum,
+                "low": (
+                    minimum is not None
+                    and assets < float(minimum)
+                ),
+            },
+            expiring,
+            None,
+        )
 
     def set_paused(self, paused: bool) -> None:
         with self._lock:
@@ -331,6 +423,16 @@ def snapshot_payload(state: DashboardState) -> dict:
         "offers": offers,
         "errors": errors,
         "target_statuses": target_statuses,
+        "autodl_balance": state.autodl_balance,
+        "autodl_expiry": [
+            {
+                "uuid": row.uuid,
+                "name": row.name,
+                "deadline": row.deadline,
+            }
+            for row in (state.autodl_expiry or ())
+        ],
+        "autodl_error": state.autodl_error,
         "last_error": state.last_error,
         "last_started_at": state.last_started_at,
         "last_finished_at": state.last_finished_at,
@@ -369,6 +471,21 @@ def _is_stale(state, config, now: datetime) -> bool:
     age = (now - success.astimezone(timezone.utc)).total_seconds()
     threshold = max(2.0 * float(config.interval), 30.0)
     return age > threshold
+
+
+def _deadline_within(value, days: float, now) -> bool:
+    if not value:
+        return False
+    try:
+        deadline = datetime.fromisoformat(
+            str(value).replace("Z", "+00:00")
+        )
+    except ValueError:
+        return False
+    if deadline.tzinfo is None:
+        deadline = deadline.replace(tzinfo=timezone.utc)
+    remaining = (deadline - now).total_seconds()
+    return 0 <= remaining <= days * 86400
 
 
 def _now_text(value: datetime) -> str:

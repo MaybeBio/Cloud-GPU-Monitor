@@ -720,3 +720,36 @@ class MultiModelConfigTests(unittest.TestCase):
                 "platform": "gpugeek",
                 "kind": "bad",
             })
+
+
+class AutoDLBalanceConfigTests(unittest.TestCase):
+    def load(self, autodl):
+        with tempfile.TemporaryDirectory() as tmp:
+            return load_config(write_config(tmp, {
+                "platforms": {"autodl": autodl},
+                "targets": [{
+                    "name": "a", "platform": "autodl",
+                    "scope": "machine", "region": "西北B区",
+                    "gpu": "RTX 4090",
+                }],
+            }))
+
+    def test_defaults_off(self):
+        cfg = self.load({"token_file": "~/.cloudgpu/autodl.token"})
+        self.assertFalse(cfg.platforms["autodl"]["show_balance"])
+        self.assertIsNone(cfg.platforms["autodl"]["min_balance"])
+        self.assertEqual(cfg.platforms["autodl"]["expiry_days"], 3.0)
+
+    def test_explicit_enable(self):
+        cfg = self.load({
+            "show_balance": True,
+            "min_balance": 20,
+            "expiry_days": 5,
+        })
+        self.assertTrue(cfg.platforms["autodl"]["show_balance"])
+        self.assertEqual(cfg.platforms["autodl"]["min_balance"], 20.0)
+        self.assertEqual(cfg.platforms["autodl"]["expiry_days"], 5.0)
+
+    def test_rejects_bad_show_balance(self):
+        with self.assertRaises(ConfigError):
+            self.load({"show_balance": "yes"})

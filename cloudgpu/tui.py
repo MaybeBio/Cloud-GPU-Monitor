@@ -389,11 +389,22 @@ def _header_lines(state, view, config_path):
         status, style = "监控失败", "status_error"
     else:
         status, style = "正常", "status"
+    extra = ""
+    balance = state.autodl_balance
+    if balance:
+        extra += f"   AutoDL ¥{balance['assets']:.2f}"
+        if balance.get("low"):
+            extra += " ⚠"
+    expiry = state.autodl_expiry or ()
+    if expiry:
+        extra += f"   到期 {len(expiry)}"
+    elif state.autodl_error:
+        extra += "   余额未知"
     return [
         (f" cloudgpu  {config_path}", "title"),
         (
             f" 更新 {finished}   target {ok}/{total}   "
-            f"错误 {errors}   {status}",
+            f"错误 {errors}   {status}{extra}",
             style,
         ),
         (

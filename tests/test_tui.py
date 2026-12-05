@@ -641,3 +641,28 @@ class BmsDisplayTests(unittest.TestCase):
         self.assertIn("整机 GPU", text)
         self.assertIn("网卡", text)
         self.assertIn("渠道", text)
+
+
+class AutoDLBalanceTuiTests(unittest.TestCase):
+    def test_header_shows_balance_warning(self):
+        current = state()
+        with_balance = DashboardState(
+            current.snapshot,
+            current.last_error,
+            current.last_started_at,
+            current.last_finished_at,
+            current.refreshing,
+            current.paused,
+            current.last_success_at,
+            current.stale,
+            {"assets": 12.345, "voucher": 0, "min": 20, "low": True},
+            (object(), object()),
+            None,
+        )
+        lines = render_tui(
+            with_balance, width=150, height=30, config_path="x"
+        )
+        text = "\n".join(lines)
+        self.assertIn("AutoDL ¥12.35", text)
+        self.assertIn("⚠", text)
+        self.assertIn("到期 2", text)

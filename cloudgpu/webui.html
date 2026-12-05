@@ -200,6 +200,7 @@
 </header>
 <main>
   <div class="stale-banner" id="stale-banner" hidden></div>
+  <div class="stale-banner" id="balance-banner" hidden></div>
   <div class="target-health" id="target-health"></div>
   <div class="cards" id="cards"></div>
   <div class="filters">
@@ -512,7 +513,23 @@ function render(data) {
     `<span class="pill ${errors.length ? "warn" : "ok"}">错误 ${errors.length}</span>`,
     `<span class="pill ${status.cls}">${esc(status.text)}</span>`
   ].join("");
+  const balanceCards = [];
+  if (data.autodl_balance) {
+    const bal = data.autodl_balance;
+    balanceCards.push([
+      bal.low ? "AutoDL 余额 ⚠" : "AutoDL 余额",
+      `¥${Number(bal.assets).toFixed(2)}`
+    ]);
+  } else if (data.autodl_error) {
+    balanceCards.push(["AutoDL 余额", "未知"]);
+  }
+  if ((data.autodl_expiry || []).length) {
+    balanceCards.push([
+      "即将到期实例", data.autodl_expiry.length
+    ]);
+  }
   document.getElementById("cards").innerHTML = [
+    ...balanceCards,
     ["显示条目", rows.length],
     ["空闲卡", freeSum],
     ["最低价/时", minPrice === null ? "-" : price(minPrice)],
@@ -522,6 +539,18 @@ function render(data) {
     `<div class="card"><div class="label">${label}</div><div class="value">${esc(value)}</div></div>`
   ).join("");
 
+  const balanceBanner = document.getElementById("balance-banner");
+  const bal = data.autodl_balance;
+  if (bal && bal.low) {
+    balanceBanner.hidden = false;
+    balanceBanner.textContent =
+      `AutoDL 余额 ¥${Number(bal.assets).toFixed(2)}，低于阈值 ¥${Number(bal.min).toFixed(2)}。请及时充值。`;
+  } else if (data.autodl_error) {
+    balanceBanner.hidden = false;
+    balanceBanner.textContent = data.autodl_error;
+  } else {
+    balanceBanner.hidden = true;
+  }
   const stale = document.getElementById("stale-banner");
   if (data.stale) {
     stale.hidden = false;

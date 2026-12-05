@@ -133,7 +133,12 @@ def _parse_platforms(value) -> dict:
             raise ConfigError(f"未知平台: {name}")
         if not isinstance(item, dict):
             raise ConfigError(f"platforms.{name} 必须是对象")
-        _check_keys(item, {"token_file"}, f"platforms.{name}")
+        allowed = {"token_file"}
+        if name == "autodl":
+            allowed |= {
+                "show_balance", "min_balance", "expiry_days"
+            }
+        _check_keys(item, allowed, f"platforms.{name}")
         token_file = item.get("token_file")
         if token_file is not None and (
             not isinstance(token_file, str) or not token_file.strip()
@@ -141,11 +146,28 @@ def _parse_platforms(value) -> dict:
             raise ConfigError(
                 f"platforms.{name}.token_file 必须是非空字符串"
             )
-        platforms[name] = {
+        entry = {
             "token_file": (
                 token_file.strip() if token_file else None
             )
         }
+        if name == "autodl":
+            show_balance = item.get("show_balance", False)
+            if not isinstance(show_balance, bool):
+                raise ConfigError(
+                    "platforms.autodl.show_balance 必须是布尔值"
+                )
+            entry["show_balance"] = show_balance
+            entry["min_balance"] = _optional_number(
+                item.get("min_balance"),
+                "platforms.autodl.min_balance",
+            )
+            entry["expiry_days"] = _number(
+                item.get("expiry_days", 3),
+                "platforms.autodl.expiry_days",
+                minimum=0,
+            )
+        platforms[name] = entry
     return platforms
 
 

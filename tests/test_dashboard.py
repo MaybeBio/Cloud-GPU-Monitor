@@ -439,3 +439,83 @@ class FormatTests(unittest.TestCase):
             ),
             "2026-12-04T00:00:00Z",
         )
+
+
+class AutoDLBalanceDashboardTests(unittest.TestCase):
+    def config(self, show, min_balance=20):
+        return SimpleNamespace(
+            interval=30,
+            jitter=5,
+            platforms={
+                "autodl": {
+                    "show_balance": show,
+                    "min_balance": min_balance,
+                    "expiry_days": 3,
+                    "token_file": None,
+                }
+            },
+        )
+
+    def adapter(self, rows=True, fail=False):
+        class Fake:
+            def __init__(self):
+                self.calls = 0
+
+            def list_instances(self):
+                self.calls += 1
+                if fail:
+                    raise RuntimeError("boom")
+                if not rows:
+                    return []
+                return [SimpleNamespace(
+                    uuid="u-1", name="a",
+                    deadline="2026-12-06T00:00:00Z",
+                )]
+
+            def wallet_balance(self):
+                return {"assets": 12345, "voucher_balance": 0}
+        return Fake()
+
+    def test_disabled_does_not_query(self):
+        adapter = self.adapter()
+        service = DashboardService(
+            self.config(False), adapters={"autodl": adapter}
+        )
+        with patch(
+            "cloudgpu.dashboard.collect_snapshot",
+            return_value=snapshot(),
+        ):
+            service.refresh()
+        self.assertEqual(adapter.calls, 0)
+        self.assertIsNone(service.state().autodl_balance)
+
+    def test_enabled_shows_low_balance(self):
+        adapter = self.adapter()
+        service = DashboardService(
+            self.config(True),
+            adapters={"autodl": adapter},
+            clock=lambda: datetime(2026, 12, 5, tzinfo=timezone.utc),
+        )
+        with patch(
+            "cloudgpu.dashboard.collect_snapshot",
+            return_value=snapshot(),
+        ):
+            service.refresh()
+        state = service.state()
+        self.assertTrue(state.autodl_balance["low"])
+        self.assertAlmostEqual(state.autodl_balance["assets"], 12.345)
+        self.assertEqual(len(state.autodl_expiry), 1)
+
+    def test_enabled_without_instances_hides_balance(self):
+        adapter = self.adapter(rows=False)
+        service = DashboardService(
+            self.config(True), adapters={"autodl": adapter}
+        )
+        with patch(
+            "cloudgpu.dashboard.collect_snapshot",
+            return_value=snapshot(),
+        ):
+            service.refresh()
+        state = service.state()
+        self.assertIsNone(state.autodl_balance)
+        self.assertEqual(state.autodl_expiry, ())
