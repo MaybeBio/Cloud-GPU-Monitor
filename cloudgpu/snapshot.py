@@ -87,6 +87,7 @@ def collect_snapshot(
                         fetched,
                         job.gpu_patterns,
                         job.min_free,
+                        machine_ids=job.machine_ids,
                     )
                 )
         except Exception as exc:

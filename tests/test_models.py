@@ -3,7 +3,9 @@ import unittest
 from cloudgpu.models import AdapterCapabilities, GpuOffer, filter_offers
 
 
-def offer(gpu_model, free, display_name=None, extra=None):
+def offer(
+    gpu_model, free, display_name=None, extra=None, machine_id=None
+):
     return GpuOffer(
         platform="mornai",
         service_kind="cloud",
@@ -12,6 +14,7 @@ def offer(gpu_model, free, display_name=None, extra=None):
         description="",
         gpu_memory_gb=24,
         free=free,
+        machine_id=machine_id,
         checked_at="2026-12-03T00:00:00Z",
         extra=extra,
     )
@@ -75,3 +78,34 @@ class FilterOffersTests(unittest.TestCase):
         offers = [offer("RTX4090", 1), offer("RTX3080", 0)]
         self.assertEqual(len(filter_offers(offers, min_free=0)), 2)
         self.assertEqual(len(filter_offers(offers, min_free=1)), 1)
+
+    def test_filter_by_machine_ids(self):
+        offers = [
+            offer("X", 1, machine_id="m-1"),
+            offer("X", 1, machine_id="m-2"),
+        ]
+        result = filter_offers(offers, machine_ids=("m-2",))
+        self.assertEqual([o.machine_id for o in result], ["m-2"])
+
+    def test_machine_ids_use_exact_match(self):
+        offers = [
+            offer("X", 1, machine_id="m-1"),
+            offer("X", 1, machine_id="m-12"),
+        ]
+        result = filter_offers(offers, machine_ids=("m-1",))
+        self.assertEqual([o.machine_id for o in result], ["m-1"])
+
+    def test_machine_ids_exclude_offers_without_machine_id(self):
+        offers = [
+            offer("X", 1),
+            offer("X", 1, machine_id="m-1"),
+        ]
+        result = filter_offers(offers, machine_ids=("m-1",))
+        self.assertEqual([o.machine_id for o in result], ["m-1"])
+
+    def test_empty_machine_ids_keeps_all(self):
+        offers = [
+            offer("X", 1),
+            offer("X", 1, machine_id="m-1"),
+        ]
+        self.assertEqual(len(filter_offers(offers, machine_ids=())), 2)

@@ -29,7 +29,7 @@ TOP_LEVEL_KEYS = {
     "platforms",
     "targets",
 }
-COMMON_TARGET_KEYS = {"name", "platform", "notify", "min_free"}
+COMMON_TARGET_KEYS = {"name", "platform", "notify", "min_free", "machine"}
 CREDENTIAL_KEYS = {
     "token",
     "password",
@@ -162,6 +162,8 @@ def _parse_target(item, index: int, platforms: dict) -> TargetConfig:
     if "notify" in item:
         notify = _notify(item["notify"], f"{label}.notify")
 
+    machine = _str_list(item.get("machine"), f"{label}.machine")
+
     if platform == "mornai":
         allowed = COMMON_TARGET_KEYS | {"kind", "gpu"}
         _check_keys(item, allowed, label)
@@ -172,9 +174,19 @@ def _parse_target(item, index: int, platforms: dict) -> TargetConfig:
             "kind": kind,
             "gpu": _str_list(item.get("gpu", []), f"{label}.gpu"),
             "min_free": min_free,
+            "machine": machine,
         }
     elif platform == "autodl":
-        allowed = COMMON_TARGET_KEYS | {"scope", "regions", "region", "gpu"}
+        allowed = COMMON_TARGET_KEYS | {
+            "scope",
+            "regions",
+            "region",
+            "gpu",
+            "max_price",
+            "min_vram",
+            "min_ram",
+            "min_cuda",
+        }
         _check_keys(item, allowed, label)
         scope = item.get("scope", "region")
         if scope not in ("region", "machine"):
@@ -190,6 +202,30 @@ def _parse_target(item, index: int, platforms: dict) -> TargetConfig:
         else:
             regions = ()
         gpu = _str_list(item.get("gpu", []), f"{label}.gpu")
+        max_price = _optional_number(
+            item.get("max_price"), f"{label}.max_price"
+        )
+        min_vram = _optional_number(
+            item.get("min_vram"), f"{label}.min_vram"
+        )
+        min_ram = _optional_number(
+            item.get("min_ram"), f"{label}.min_ram"
+        )
+        min_cuda = item.get("min_cuda")
+        if min_cuda is not None and not is_valid_cuda_version(min_cuda):
+            raise ConfigError(f"{label}.min_cuda 非法: {min_cuda!r}")
+        if scope == "region" and machine:
+            raise ConfigError(
+                f"{label} 地区级不支持指定机器：region 级数据没有 machine_id"
+            )
+        if scope == "region" and any(
+            value is not None
+            for value in (max_price, min_vram, min_ram, min_cuda)
+        ):
+            raise ConfigError(
+                f"{label} max_price/min_vram/min_ram/min_cuda "
+                "仅适用于机器级"
+            )
         if scope == "machine" and (
             len(regions) != 1 or len(gpu) != 1
         ):
@@ -201,6 +237,11 @@ def _parse_target(item, index: int, platforms: dict) -> TargetConfig:
             "regions": regions,
             "gpu": gpu,
             "min_free": min_free,
+            "machine": machine,
+            "max_price": max_price,
+            "min_vram": min_vram,
+            "min_ram": min_ram,
+            "min_cuda": min_cuda,
         }
     elif platform in ("gongji", "matpool", "gpugeek"):
         allowed = COMMON_TARGET_KEYS | {
@@ -219,6 +260,7 @@ def _parse_target(item, index: int, platforms: dict) -> TargetConfig:
                 item.get("region"), f"{label}.region"
             ),
             "min_free": min_free,
+            "machine": machine,
             "max_price": _optional_number(
                 item.get("max_price"), f"{label}.max_price"
             ),
@@ -259,6 +301,7 @@ def _parse_target(item, index: int, platforms: dict) -> TargetConfig:
             "gpu": gpu,
             "region": region,
             "min_free": min_free,
+            "machine": machine,
             "max_price": max_price,
             "min_vram": min_vram,
             "min_ram": min_ram,

@@ -382,6 +382,79 @@ class ConfigLoadTests(unittest.TestCase):
                     with self.assertRaises(ConfigError):
                         load_config(write_config(tmp, data))
 
+    def test_machine_filter_accepted_for_all_platforms(self):
+        data = base_config()
+        data["targets"][0]["machine"] = "m-1"
+        data["targets"][3]["machine"] = ["m-1", "m-2"]
+        with tempfile.TemporaryDirectory() as tmp:
+            config = load_config(write_config(tmp, data))
+        self.assertEqual(config.targets[0].options["machine"], ("m-1",))
+        self.assertEqual(
+            config.targets[3].options["machine"], ("m-1", "m-2")
+        )
+
+    def test_machine_without_value_is_empty_tuple(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            config = load_config(write_config(tmp, base_config()))
+        self.assertEqual(config.targets[0].options["machine"], ())
+
+    def test_invalid_machine_value_raises(self):
+        data = base_config()
+        data["targets"][0]["machine"] = 1
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(ConfigError):
+                load_config(write_config(tmp, data))
+
+    def test_autodl_machine_scope_filters(self):
+        data = base_config()
+        target = data["targets"][2]
+        target.update(
+            {
+                "machine": ["m-1", "m-2"],
+                "max_price": 2.5,
+                "min_vram": 24,
+                "min_ram": 32,
+                "min_cuda": "12.0",
+            }
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            config = load_config(write_config(tmp, data))
+        options = config.targets[2].options
+        self.assertEqual(options["machine"], ("m-1", "m-2"))
+        self.assertEqual(options["max_price"], 2.5)
+        self.assertEqual(options["min_vram"], 24.0)
+        self.assertEqual(options["min_ram"], 32.0)
+        self.assertEqual(options["min_cuda"], "12.0")
+
+    def test_autodl_region_scope_rejects_machine_filter(self):
+        data = base_config()
+        data["targets"][1]["machine"] = "m-1"
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(ConfigError):
+                load_config(write_config(tmp, data))
+
+    def test_autodl_region_scope_rejects_machine_only_filters(self):
+        cases = [
+            ("max_price", 2.0),
+            ("min_vram", 24),
+            ("min_ram", 32),
+            ("min_cuda", "12.0"),
+        ]
+        for key, value in cases:
+            with self.subTest(key=key):
+                data = base_config()
+                data["targets"][1][key] = value
+                with tempfile.TemporaryDirectory() as tmp:
+                    with self.assertRaises(ConfigError):
+                        load_config(write_config(tmp, data))
+
+    def test_autodl_machine_scope_rejects_bad_cuda(self):
+        data = base_config()
+        data["targets"][2]["min_cuda"] = "abc"
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(ConfigError):
+                load_config(write_config(tmp, data))
+
     def test_missing_or_invalid_json_raises(self):
         with tempfile.TemporaryDirectory() as tmp:
             with self.assertRaises(ConfigError):

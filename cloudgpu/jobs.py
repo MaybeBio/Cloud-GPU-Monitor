@@ -23,6 +23,7 @@ class BrokenWatchJob:
     gpu_patterns: tuple
     min_free: int
     error: Exception
+    machine_ids: tuple = ()
     reset_prefixes: tuple = ()
     credential_hint: str = ""
     notifier: object = None
@@ -34,6 +35,7 @@ class BrokenWatchJob:
 def _target_shape(target) -> tuple:
     options = target.options
     platform = target.platform
+    machine = tuple(options.get("machine", ()))
     if platform == "mornai":
         kind = options.get("kind", "cloud")
         kinds = (
@@ -53,7 +55,7 @@ def _target_shape(target) -> tuple:
             kinds = ("machine",)
         gpu_value = options.get("gpu")
         gpu = (gpu_value,) if gpu_value else ()
-    return kinds, gpu, options.get("min_free", 1)
+    return kinds, gpu, options.get("min_free", 1), machine
 
 
 def _adapter_for(platform, config, adapters, env):
@@ -96,9 +98,9 @@ def build_job_for_target(
         "token_file"
     )
     hint = _credential_hint(platform, token_file=token_file)
-    kinds, gpu, min_free = (), (), 1
+    kinds, gpu, min_free, machine = (), (), 1, ()
     try:
-        kinds, gpu, min_free = _target_shape(target)
+        kinds, gpu, min_free, machine = _target_shape(target)
         adapter = _adapter_for(platform, config, adapters, env)
         return _build_job(target, adapter, notifier, token_file)
     except AdapterError as exc:
@@ -113,6 +115,7 @@ def build_job_for_target(
         gpu_patterns=gpu,
         min_free=min_free,
         error=error,
+        machine_ids=machine,
         credential_hint=hint,
         notifier=notifier,
     )
@@ -190,6 +193,7 @@ def _mornai_job(target, adapter, notifier) -> WatchJob:
         kinds=kinds,
         gpu_patterns=gpu,
         min_free=options["min_free"],
+        machine_ids=tuple(options.get("machine", ())),
         fetch_offers=lambda kind: adapter.list_offers(kind=kind),
         notifier=notifier,
     )
@@ -211,6 +215,7 @@ def _autodl_job(target, adapter, notifier, token_file) -> WatchJob:
             kinds=("region",),
             gpu_patterns=gpu,
             min_free=min_free,
+            machine_ids=tuple(options.get("machine", ())),
             fetch_offers=lambda kind: adapter.list_offers(
                 kind="region",
                 regions=regions,
@@ -250,10 +255,12 @@ def _autodl_job(target, adapter, notifier, token_file) -> WatchJob:
         kinds=("machine",),
         gpu_patterns=(model,),
         min_free=min_free,
+        machine_ids=tuple(options.get("machine", ())),
         fetch_offers=lambda kind: adapter.list_machines(
             region=region,
             gpu_model=model,
             min_idle=min_free,
+            **_autodl_machine_filters(options),
         ),
         reset_prefixes=(
             f"autodl|machine|{matches[0].region_name}|{model}|",
@@ -261,6 +268,21 @@ def _autodl_job(target, adapter, notifier, token_file) -> WatchJob:
         credential_hint=hint,
         notifier=notifier,
     )
+
+
+def _autodl_machine_filters(options) -> dict:
+    """只传递已配置的过滤条件，保持旧调用形态兼容。"""
+    filters = {
+        "max_price": options.get("max_price"),
+        "min_vram_gb": options.get("min_vram"),
+        "min_ram_gb": options.get("min_ram"),
+        "min_cuda": options.get("min_cuda"),
+    }
+    return {
+        name: value
+        for name, value in filters.items()
+        if value is not None
+    }
 
 
 def _autodl_region_prefixes(adapter, regions) -> tuple:
@@ -302,6 +324,7 @@ def _gongji_job(target, adapter, notifier, token_file) -> WatchJob:
         kinds=("region",),
         gpu_patterns=(gpu,) if gpu else (),
         min_free=min_free,
+        machine_ids=tuple(options.get("machine", ())),
         fetch_offers=lambda kind: adapter.list_resources(
             gpu_model=gpu,
             region=region,
@@ -376,6 +399,7 @@ def _matpool_job(target, adapter, notifier) -> WatchJob:
         kinds=("machine",),
         gpu_patterns=(gpu,) if gpu else (),
         min_free=min_free,
+        machine_ids=tuple(options.get("machine", ())),
         fetch_offers=lambda kind: adapter.list_machines(
             gpu_model=gpu,
             region=region,
@@ -447,6 +471,7 @@ def _gpugeek_job(target, adapter, notifier) -> WatchJob:
         kinds=("cloud",),
         gpu_patterns=(gpu,) if gpu else (),
         min_free=min_free,
+        machine_ids=tuple(options.get("machine", ())),
         fetch_offers=lambda kind: adapter.list_offers(
             gpu_model=gpu,
             region=region,
@@ -581,6 +606,7 @@ def _gpushare_job(target, adapter, notifier, token_file) -> WatchJob:
         kinds=("machine",),
         gpu_patterns=(gpu,) if gpu else (),
         min_free=min_free,
+        machine_ids=tuple(options.get("machine", ())),
         fetch_offers=lambda kind: adapter.list_machines(
             gpu_model=gpu,
             region=region,

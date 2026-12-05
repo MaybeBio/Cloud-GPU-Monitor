@@ -51,12 +51,16 @@ def filter_offers(
     offers: Sequence[GpuOffer],
     gpu_patterns: Sequence[str] = (),
     min_free: int = 1,
+    machine_ids: Sequence[str] = (),
 ) -> list[GpuOffer]:
-    """按型号子串和最少空闲数筛选，保持输入顺序。"""
+    """按型号子串、最少空闲数和指定机器筛选，保持输入顺序。"""
     patterns = [pattern.lower() for pattern in gpu_patterns if pattern]
+    selected = {machine_id for machine_id in machine_ids if machine_id}
     result = []
     for offer in offers:
         if offer.free < min_free:
+            continue
+        if selected and offer.machine_id not in selected:
             continue
         if patterns:
             haystack = (

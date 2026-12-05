@@ -151,6 +151,7 @@ def evaluate_success(
     reset_prefixes: Sequence[str] = (),
     failure_scope=None,
     target: str = "",
+    machine_ids: Sequence[str] = (),
 ) -> list[AlertEvent]:
     events = []
 
@@ -191,7 +192,12 @@ def evaluate_success(
         }
 
         matches = bool(
-            filter_offers([offer], gpu_patterns, min_free=0)
+            filter_offers(
+                [offer],
+                gpu_patterns,
+                min_free=0,
+                machine_ids=machine_ids,
+            )
         )
         if matches and offer.free >= min_free:
             if previous is None or previous < min_free:
@@ -393,6 +399,7 @@ class WatchJob:
     gpu_patterns: tuple
     min_free: int
     fetch_offers: Callable
+    machine_ids: tuple = ()
     reset_prefixes: tuple = ()
     credential_hint: str = ""
     notifier: object = None
@@ -634,6 +641,7 @@ def run_watch_jobs(
                             reset_prefixes=job.reset_prefixes,
                             failure_scope=job.name,
                             target=job.name,
+                            machine_ids=job.machine_ids,
                         )
                     )
                     for kind in ok_kinds:
@@ -654,6 +662,7 @@ def run_watch_jobs(
                     offers,
                     job.gpu_patterns,
                     job.min_free,
+                    machine_ids=job.machine_ids,
                 )
                 job_results.append(
                     {

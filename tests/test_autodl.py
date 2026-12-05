@@ -570,6 +570,208 @@ class MachineTests(unittest.TestCase):
         )
         self.assertEqual(offer.extra["highest_cuda_version"], "12.8")
 
+    def test_machines_machine_filters(self):
+        pages = {
+            1: {
+                "code": "Success",
+                "data": {
+                    "result_total": 4,
+                    "max_page": 1,
+                    "page_index": 1,
+                    "list": [
+                        host(
+                            "m-1",
+                            1,
+                            price=2000,
+                            mem_per_gpu=32 * 1024 ** 3,
+                            highest_cuda_version="12.8",
+                        ),
+                        host(
+                            "m-2",
+                            1,
+                            price=1500,
+                            mem_per_gpu=16 * 1024 ** 3,
+                            highest_cuda_version="12.8",
+                        ),
+                        host(
+                            "m-3",
+                            1,
+                            price=3000,
+                            mem_per_gpu=32 * 1024 ** 3,
+                            highest_cuda_version="12.8",
+                        ),
+                        host(
+                            "m-4",
+                            1,
+                            price=2000,
+                            mem_per_gpu=32 * 1024 ** 3,
+                            highest_cuda_version="11.8",
+                        ),
+                    ],
+                },
+            }
+        }
+        fetch, _ = make_machine_dispatcher(REGIONS, CATALOG, pages)
+        adapter = AutoDLAdapter(
+            token="tok", env={}, fetch=fetch, clock=fixed_clock
+        )
+        offers = adapter.list_machines(
+            region="西北B区",
+            gpu_model="RTX 4090",
+            min_idle=0,
+            max_price=2.0,
+            min_vram_gb=24,
+            min_ram_gb=32,
+            min_cuda="12.0",
+        )
+        self.assertEqual([o.machine_id for o in offers], ["m-1"])
+
+    def test_machines_each_filter_is_independent(self):
+        pages = {
+            1: {
+                "code": "Success",
+                "data": {
+                    "result_total": 4,
+                    "max_page": 1,
+                    "page_index": 1,
+                    "list": [
+                        host(
+                            "m-1",
+                            1,
+                            price=2000,
+                            mem_per_gpu=32 * 1024 ** 3,
+                            highest_cuda_version="12.8",
+                        ),
+                        host(
+                            "m-2",
+                            1,
+                            price=1500,
+                            mem_per_gpu=16 * 1024 ** 3,
+                            highest_cuda_version="12.8",
+                        ),
+                        host(
+                            "m-3",
+                            1,
+                            price=3000,
+                            mem_per_gpu=32 * 1024 ** 3,
+                            highest_cuda_version="12.8",
+                        ),
+                        host(
+                            "m-4",
+                            1,
+                            price=2000,
+                            mem_per_gpu=32 * 1024 ** 3,
+                            highest_cuda_version="11.8",
+                        ),
+                    ],
+                },
+            }
+        }
+        fetch, _ = make_machine_dispatcher(REGIONS, CATALOG, pages)
+        adapter = AutoDLAdapter(
+            token="tok", env={}, fetch=fetch, clock=fixed_clock
+        )
+
+        def ids(**filters):
+            return [
+                o.machine_id
+                for o in adapter.list_machines(
+                    region="西北B区",
+                    gpu_model="RTX 4090",
+                    min_idle=0,
+                    **filters,
+                )
+            ]
+
+        self.assertEqual(
+            ids(max_price=2.0), ["m-2", "m-1", "m-4"]
+        )
+        self.assertEqual(
+            ids(min_ram_gb=32), ["m-1", "m-4", "m-3"]
+        )
+        self.assertEqual(
+            ids(min_cuda="12.0"), ["m-2", "m-1", "m-3"]
+        )
+        self.assertEqual(
+            ids(min_vram_gb=48), []
+        )
+
+    def test_machines_filters_exclude_missing_metadata(self):
+        pages = {
+            1: {
+                "code": "Success",
+                "data": {
+                    "result_total": 2,
+                    "max_page": 1,
+                    "page_index": 1,
+                    "list": [
+                        host("m-1", 1, price=None),
+                        host("m-2", 1, price=2000),
+                    ],
+                },
+            }
+        }
+        fetch, _ = make_machine_dispatcher(REGIONS, CATALOG, pages)
+        adapter = AutoDLAdapter(
+            token="tok", env={}, fetch=fetch, clock=fixed_clock
+        )
+        self.assertEqual(
+            [
+                o.machine_id
+                for o in adapter.list_machines(
+                    region="西北B区",
+                    gpu_model="RTX 4090",
+                    min_idle=0,
+                    max_price=2.5,
+                )
+            ],
+            ["m-2"],
+        )
+        self.assertEqual(
+            [
+                o.machine_id
+                for o in adapter.list_machines(
+                    region="西北B区",
+                    gpu_model="RTX 4090",
+                    min_idle=0,
+                    min_ram_gb=8,
+                )
+            ],
+            [],
+        )
+        self.assertEqual(
+            [
+                o.machine_id
+                for o in adapter.list_machines(
+                    region="西北B区",
+                    gpu_model="RTX 4090",
+                    min_idle=0,
+                    min_cuda="12.0",
+                )
+            ],
+            [],
+        )
+
+    def test_machines_invalid_filters_raise(self):
+        fetch, _ = make_machine_dispatcher(REGIONS, CATALOG, {})
+        adapter = AutoDLAdapter(
+            token="tok", env={}, fetch=fetch, clock=fixed_clock
+        )
+        for filters in (
+            {"max_price": -1},
+            {"min_vram_gb": -1},
+            {"min_ram_gb": -1},
+            {"min_cuda": "abc"},
+        ):
+            with self.subTest(filters=filters):
+                with self.assertRaises(ValueError):
+                    adapter.list_machines(
+                        region="西北B区",
+                        gpu_model="RTX 4090",
+                        min_idle=0,
+                        **filters,
+                    )
+
     def test_machines_unknown_region_raises(self):
         fetch, _ = make_machine_dispatcher(REGIONS, CATALOG, {})
         adapter = AutoDLAdapter(
