@@ -586,7 +586,7 @@ def resume_from_ledger(
         _replace_run_phase(
             run,
             grab_store,
-            "paused",
+            "review",
             f"读取订单台账失败: {exc}",
             clock,
         )
@@ -647,7 +647,7 @@ def resume_from_ledger(
         _replace_run_phase(
             run,
             grab_store,
-            "paused",
+            "review",
             f"按实例名核对时鉴权失败: {exc}",
             clock,
             instance_name=instance_name,
@@ -658,7 +658,7 @@ def resume_from_ledger(
         _replace_run_phase(
             run,
             grab_store,
-            "paused",
+            "review",
             f"按实例名核对失败: {exc}",
             clock,
             instance_name=instance_name,
@@ -669,7 +669,7 @@ def resume_from_ledger(
         _replace_run_phase(
             run,
             grab_store,
-            "paused",
+            "review",
             f"按实例名核对失败: {exc}",
             clock,
             instance_name=instance_name,

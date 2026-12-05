@@ -137,6 +137,7 @@ class GrabCliTests(unittest.TestCase):
         self.env = {
             "CLOUDGPU_ORDERS_DB": str(self.db),
             "CLOUDGPU_GRAB_DB": str(self.grab_db),
+            "CLOUDGPU_GRAB_LOCK": str(self.dir / "grab.lock"),
         }
         return FakeAutoDL()
 
@@ -269,9 +270,6 @@ class GrabCliTests(unittest.TestCase):
                 grab={"image": "base:img", "max_hourly": 5}
             )
         )
-        self.env["CLOUDGPU_GRAB_LOCK"] = str(
-            self.dir / "grab.lock"
-        )
         code, _, err = run_cli(
             self.args("--execute", "--max-attempts", "1"),
             fake,
@@ -389,8 +387,7 @@ class GrabCliTests(unittest.TestCase):
                 grab={"image": "base:img", "max_hourly": 5}
             )
         )
-        lock = self.dir / "grab.lock"
-        self.env["CLOUDGPU_GRAB_LOCK"] = str(lock)
+        lock = Path(self.env["CLOUDGPU_GRAB_LOCK"])
         GrabStore(self.grab_db).save(
             GrabRun(
                 target="a",
@@ -441,12 +438,24 @@ class GrabCliTests(unittest.TestCase):
                 updated_at="2026-12-05T00:00:00Z",
             )
         )
+        orders = OrderStore(self.db)
+        unrelated_id = orders.create_intent(
+            instance_name="other-order",
+            machine_id="m-9",
+            gpu_model="RTX 4090",
+            gpu_count=1,
+            image_id="base:img",
+            hourly_total=4.2,
+        )
+        orders.mark_created(unrelated_id, "u-9")
         code, _, _ = run_cli(
             self.args("reset"), fake, self.env
         )
         self.assertEqual(code, 0)
         self.assertIsNone(GrabStore(self.grab_db).load("a"))
-        self.assertEqual(OrderStore(self.db).all(), [])
+        rows = OrderStore(self.db).all()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["instance_name"], "other-order")
 
 
 if __name__ == "__main__":

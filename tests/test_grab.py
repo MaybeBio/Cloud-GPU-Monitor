@@ -925,9 +925,9 @@ class ExecuteModeTests(unittest.TestCase):
             )
         )
 
-    def test_resume_auth_failure_pauses(self):
+    def test_resume_auth_failure_keeps_review(self):
         store = self.grab_store()
-        self._resume_run(store)
+        self._resume_run(store, phase="review")
 
         def fail(*, name=""):
             raise AuthFailedError("auth")
@@ -944,11 +944,11 @@ class ExecuteModeTests(unittest.TestCase):
         )
         self.assertEqual(code, 5)
         self.assertEqual(adapter.write_calls, [])
-        self.assertEqual(store.load("a").phase, "paused")
+        self.assertEqual(store.load("a").phase, "review")
 
-    def test_resume_adapter_failure_pauses(self):
+    def test_resume_adapter_failure_keeps_review(self):
         store = self.grab_store()
-        self._resume_run(store)
+        self._resume_run(store, phase="review")
 
         def fail(*, name=""):
             raise OrderUncertainError("broken")
@@ -965,7 +965,89 @@ class ExecuteModeTests(unittest.TestCase):
         )
         self.assertEqual(code, 3)
         self.assertEqual(adapter.write_calls, [])
-        self.assertEqual(store.load("a").phase, "paused")
+        self.assertEqual(store.load("a").phase, "review")
+
+    def test_resume_instance_error_then_found(self):
+        store = self.grab_store()
+        self._resume_run(store, phase="review")
+
+        def fail(*, name=""):
+            raise OrderUncertainError("broken")
+
+        first = FakeAdapter()
+        first.list_instances = fail
+        orders = self.order_store()
+        code = self.execute(
+            first,
+            orders,
+            store,
+            self.options(max_attempts=1),
+            max_cycles=2,
+        )
+        self.assertEqual(code, 3)
+        self.assertEqual(first.write_calls, [])
+        self.assertEqual(store.load("a").phase, "review")
+
+        class Instance:
+            uuid = "u-x"
+            name = "grab-x"
+
+        second = FakeAdapter()
+        second.list_instances = lambda *, name="": [Instance()]
+        code = self.execute(
+            second,
+            orders,
+            store,
+            self.options(max_attempts=1),
+            max_cycles=2,
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(second.write_calls, [])
+        self.assertEqual(store.load("a").phase, "success")
+
+    def test_resume_ledger_error_with_created_order_keeps_review(self):
+        store = self.grab_store()
+        self._resume_run(store, phase="review")
+        orders = self.order_store()
+        order_id = orders.create_intent(
+            instance_name="grab-x",
+            machine_id="m-1",
+            gpu_model="RTX 4090",
+            gpu_count=1,
+            image_id="base:img",
+            hourly_total=4.2,
+        )
+        orders.mark_created(order_id, "u-1")
+
+        def fail_all():
+            raise OrderUncertainError("ledger broken")
+
+        orders.all = fail_all
+        first = FakeAdapter()
+        code = self.execute(
+            first,
+            orders,
+            store,
+            self.options(max_attempts=1),
+            max_cycles=2,
+        )
+        self.assertEqual(code, 3)
+        self.assertEqual(first.write_calls, [])
+        self.assertEqual(store.load("a").phase, "review")
+
+        del orders.all
+        second = FakeAdapter()
+        code = self.execute(
+            second,
+            orders,
+            store,
+            self.options(max_attempts=1),
+            max_cycles=2,
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(second.write_calls, [])
+        self.assertEqual(store.load("a").phase, "success")
+        self.assertEqual(len(orders.all()), 1)
 
     def test_execute_lock_contention_returns_four(self):
         adapter = FakeAdapter()
