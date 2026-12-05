@@ -61,7 +61,12 @@ from cloudgpu.grab import (
     run_shadow,
 )
 from cloudgpu.grab_store import GrabStore, GrabStoreError
-from cloudgpu.jobs import build_jobs
+from cloudgpu.jobs import (
+    _gongji_prefixes,
+    _gpugeek_prefixes,
+    _matpool_prefixes,
+    build_jobs,
+)
 from cloudgpu.lock import FileLock, LockError
 from cloudgpu.models import GpuOffer, filter_offers
 from cloudgpu.notify import (
@@ -132,15 +137,18 @@ def build_parser() -> argparse.ArgumentParser:
     )
     watch.add_argument(
         "--platform",
-        choices=("mornai", "autodl", "gpushare"),
+        choices=(
+            "mornai", "autodl", "gpushare", "gongji",
+            "matpool", "gpugeek",
+        ),
         default=None,
-        help="单平台模式：mornai、autodl 或 gpushare",
+        help="单平台模式：mornai、autodl、gpushare、gongji、matpool、gpugeek",
     )
     watch.add_argument(
         "--kind",
-        choices=("cloud", "container", "both"),
+        choices=("cloud", "container", "both", "bms"),
         default=None,
-        help="MornAI：云主机、云容器或两者（默认 cloud）",
+        help="MornAI/GPUGeek 市场类型；GPUGeek 支持 bms",
     )
     watch.add_argument(
         "--scope",
@@ -166,7 +174,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--token-file",
         default=None,
         metavar="PATH",
-        help="AutoDL token 文件（默认 ~/.cloudgpu/autodl.token）",
+        help="需要登录的平台 token 文件",
     )
     watch.add_argument(
         "--min-free",
@@ -1065,7 +1073,9 @@ def _run_single_watch(
     credential_hint = ""
 
     try:
-        if args.platform != "gpushare" and any(
+        if args.platform not in (
+            "gpushare", "gongji", "matpool", "gpugeek"
+        ) and any(
             value is not None
             for value in (
                 args.max_price,
@@ -1075,8 +1085,14 @@ def _run_single_watch(
             )
         ):
             print(
-                "错误: --max-price/--min-vram/--min-ram/--min-cuda "
-                "仅 gpushare 支持",
+                "错误: --max-price/--min-vram/--min-ram "
+                "仅部分平台支持",
+                file=sys.stderr,
+            )
+            return 2
+        if args.platform != "gpushare" and args.min_cuda is not None:
+            print(
+                "错误: --min-cuda 仅 gpushare 支持",
                 file=sys.stderr,
             )
             return 2
@@ -1323,6 +1339,108 @@ def _run_single_watch(
                 min_ram_gb=args.min_ram,
                 min_cuda=args.min_cuda,
             )
+        elif args.platform == "gongji":
+            if args.scope is not None or args.kind is not None:
+                print(
+                    "错误: 共绩不支持 --scope/--kind",
+                    file=sys.stderr,
+                )
+                return 2
+            if len(args.region) > 1 or len(args.gpu) > 1:
+                print(
+                    "错误: 共绩单平台 watch 最多一个 --region 和 --gpu",
+                    file=sys.stderr,
+                )
+                return 2
+            token_file = (
+                Path(args.token_file).expanduser()
+                if args.token_file
+                else None
+            )
+            credential_hint = _credential_hint(
+                "gongji", token_file=token_file
+            )
+            active = adapter or GongjiAdapter(
+                token_file=token_file, env=resolved_env
+            )
+            if hasattr(active, "require_token"):
+                active.require_token()
+            gpu = tuple(args.gpu)
+            region = args.region[0] if args.region else None
+            reset_prefixes = _gongji_prefixes(
+                active, gpu, region
+            )
+            kinds = ("region",)
+            fetch_offers = lambda kind: active.list_resources(
+                gpu_model=gpu[0] if gpu else None,
+                region=region,
+                min_free=args.min_free,
+                max_price=args.max_price,
+                min_vram_gb=args.min_vram,
+                min_ram_gb=args.min_ram,
+            )
+        elif args.platform == "matpool":
+            if args.scope is not None or args.kind is not None:
+                print(
+                    "错误: 矩池云不支持 --scope/--kind",
+                    file=sys.stderr,
+                )
+                return 2
+            if len(args.region) > 1 or len(args.gpu) > 1:
+                print(
+                    "错误: 矩池云单平台 watch 最多一个 --region 和 --gpu",
+                    file=sys.stderr,
+                )
+                return 2
+            active = adapter or MatpoolAdapter()
+            gpu = tuple(args.gpu)
+            region = args.region[0] if args.region else None
+            reset_prefixes = _matpool_prefixes(
+                active, gpu, region
+            )
+            kinds = ("machine",)
+            fetch_offers = lambda kind: active.list_machines(
+                gpu_model=gpu[0] if gpu else None,
+                region=region,
+                min_free=args.min_free,
+                max_price=args.max_price,
+                min_vram_gb=args.min_vram,
+                min_ram_gb=args.min_ram,
+            )
+        elif args.platform == "gpugeek":
+            if args.scope is not None:
+                print(
+                    "错误: GPUGeek 不支持 --scope",
+                    file=sys.stderr,
+                )
+                return 2
+            if len(args.region) > 1 or len(args.gpu) > 1:
+                print(
+                    "错误: GPUGeek 单平台 watch 最多一个 --region 和 --gpu",
+                    file=sys.stderr,
+                )
+                return 2
+            kind = args.kind or "cloud"
+            if kind == "container":
+                print(
+                    "错误: GPUGeek 不支持 container",
+                    file=sys.stderr,
+                )
+                return 2
+            kinds = ("cloud", "bms") if kind == "both" else (kind,)
+            active = adapter or GPUGeekAdapter()
+            gpu = tuple(args.gpu)
+            region = args.region[0] if args.region else None
+            reset_prefixes = _gpugeek_prefixes(
+                active, gpu, region, kinds
+            )
+            fetch_offers = lambda offer_kind: _single_gpugeek_fetch(
+                active,
+                offer_kind,
+                gpu,
+                region,
+                args,
+            )
         else:
             return 2
     except AuthRequiredError as exc:
@@ -1384,6 +1502,26 @@ def _run_single_watch(
     except ValueError as exc:
         print(f"错误: {exc}", file=sys.stderr)
         return 2
+
+
+def _single_gpugeek_fetch(active, kind, gpu, region, args):
+    if kind == "bms":
+        return active.list_bms_offers(
+            gpu_model=gpu[0] if gpu else None,
+            region=region,
+            min_available=args.min_free,
+            max_price=args.max_price,
+            min_vram_gb=args.min_vram,
+            min_ram_gb=args.min_ram,
+        )
+    return active.list_offers(
+        gpu_model=gpu[0] if gpu else None,
+        region=region,
+        min_free=args.min_free,
+        max_price=args.max_price,
+        min_vram_gb=args.min_vram,
+        min_ram_gb=args.min_ram,
+    )
 
 
 def _run_autodl(args, *, adapter=None, env=None) -> int:

@@ -218,7 +218,7 @@ class CliWatchTests(unittest.TestCase):
             adapter=FakeAdapter([]),
         )
         self.assertEqual(code, 2)
-        self.assertIn("仅 gpushare", err)
+        self.assertIn("仅部分平台支持", err)
 
     def test_interval_below_five_returns_two(self):
         code, _, err = run_cli(
@@ -283,3 +283,129 @@ class CliWatchTests(unittest.TestCase):
         )
         self.assertEqual(code, 2)
         self.assertIn("once", err)
+
+
+class FakeGongjiWatch:
+    platform = "gongji"
+
+    def require_token(self):
+        return "tok"
+
+    def list_models(self):
+        return [{"name": "4090 x1", "count": 1, "min_price": 2.5}]
+
+    def list_regions(self):
+        return [{"name": "广东", "count": 1}]
+
+    def list_resources(self, **kwargs):
+        return [GpuOffer(
+            platform="gongji", service_kind="region",
+            gpu_model="4090 x1", display_name="4090",
+            description="", gpu_memory_gb=24, free=1,
+            total=None, region="广东", machine_id=None,
+            price_per_hour=2.5, url="https://www.gongjiyun.com",
+            checked_at="t", extra={},
+        )]
+
+
+class FakeMatpoolWatch:
+    platform = "matpool"
+
+    def list_models(self):
+        return [{"name": "NVIDIA GeForce RTX 4090", "count": 1, "min_price": 2.2}]
+
+    def list_regions(self):
+        return [{"name": "13区", "count": 1}]
+
+    def list_machines(self, **kwargs):
+        return [GpuOffer(
+            platform="matpool", service_kind="machine",
+            gpu_model="NVIDIA GeForce RTX 4090", display_name="4090",
+            description="", gpu_memory_gb=24, free=2,
+            total=8, region="13区", machine_id="m-1",
+            price_per_hour=2.2, url="https://matpool.com/host-market/gpu",
+            checked_at="t", extra={},
+        )]
+
+
+class FakeGPUGeekWatch:
+    platform = "gpugeek"
+
+    def list_models(self, *, kind="cloud"):
+        return [{"name": "A100", "count": 1, "min_price": 6}]
+
+    def list_regions(self):
+        return [{"name": "西北一区", "count": 1}]
+
+    def list_offers(self, **kwargs):
+        return [GpuOffer(
+            platform="gpugeek", service_kind="cloud",
+            gpu_model="A100", display_name="A100",
+            description="", gpu_memory_gb=80, free=1,
+            total=8, region="西北一区", machine_id="m-1",
+            price_per_hour=6, url="https://gpugeek.com/computing-power-list",
+            checked_at="t", extra={},
+        )]
+
+    def list_bms_offers(self, **kwargs):
+        return [GpuOffer(
+            platform="gpugeek", service_kind="bms",
+            gpu_model="A100", display_name="A100",
+            description="", gpu_memory_gb=80, free=1,
+            total=None, region="西北一区", machine_id="bms:1",
+            price_per_hour=None, charge_type="monthly",
+            url="https://gpugeek.com/computing-power-list",
+            checked_at="t",
+            extra={"price_plans": [{"unit": "month", "price": 3999.0}]},
+        )]
+
+
+class SinglePlatformWatchTests(unittest.TestCase):
+    def run_once(self, platform, adapter, *extra):
+        with tempfile.TemporaryDirectory() as tmp:
+            out, err = io.StringIO(), io.StringIO()
+            with redirect_stdout(out), redirect_stderr(err):
+                code = main([
+                    "watch", "--platform", platform,
+                    "--once", "--json",
+                    "--state-file", str(Path(tmp) / "state.json"),
+                    *extra,
+                ], adapter=adapter)
+            return code, out.getvalue(), err.getvalue()
+
+    def test_gongji_watch(self):
+        code, out, err = self.run_once(
+            "gongji", FakeGongjiWatch(), "--gpu", "4090"
+        )
+        self.assertEqual(code, 0, err)
+        payload = json.loads(out)
+        self.assertEqual(payload["events"][0]["kind"], "available")
+        self.assertTrue(any(
+            key.startswith("gongji|region|")
+            for key in payload["inventory"]
+        ))
+
+    def test_matpool_watch(self):
+        code, out, err = self.run_once(
+            "matpool", FakeMatpoolWatch(), "--gpu", "4090"
+        )
+        self.assertEqual(code, 0, err)
+        payload = json.loads(out)
+        self.assertEqual(payload["events"][0]["kind"], "available")
+        self.assertTrue(any(
+            key.startswith("matpool|machine|")
+            for key in payload["inventory"]
+        ))
+
+    def test_gpugeek_bms_watch(self):
+        code, out, err = self.run_once(
+            "gpugeek", FakeGPUGeekWatch(),
+            "--kind", "bms", "--gpu", "A100",
+        )
+        self.assertEqual(code, 0, err)
+        payload = json.loads(out)
+        self.assertEqual(payload["events"][0]["kind"], "available")
+        self.assertTrue(any(
+            key.startswith("gpugeek|bms|")
+            for key in payload["inventory"]
+        ))
