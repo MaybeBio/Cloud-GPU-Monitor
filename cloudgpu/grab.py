@@ -668,15 +668,16 @@ def reconcile_delayed(
         else getattr(run, "order_id", None)
     )
 
+    if seconds is None or seconds <= 0:
+        raise ValueError("seconds 必须大于 0")
+
     start = clock()
-    max_sleeps = (
-        0
-        if seconds <= 0
-        else int(
-            (seconds + RECONCILE_INTERVAL - 1)
-            // RECONCILE_INTERVAL
-        )
+    expected_sleeps = int(
+        (seconds + RECONCILE_INTERVAL - 1)
+        // RECONCILE_INTERVAL
     )
+    # 多允许一次迭代，处理真实 sleep 略微提前返回的情况。
+    max_iterations = expected_sleeps + 1
     sleeps = 0
     window_elapsed = False
     while True:
@@ -726,18 +727,16 @@ def reconcile_delayed(
 
         elapsed = (clock() - start).total_seconds()
         if elapsed >= seconds:
-            window_elapsed = True
+            # 墙钟到达窗口末端时，还必须完成预期次数的等待，
+            # 否则可能是 VM 恢复/NTP 造成的时钟跳变，保持 review。
+            if sleeps >= expected_sleeps:
+                window_elapsed = True
             break
-        if sleeps >= max_sleeps:
-            # 时钟没有前进（例如测试里的 no-op sleeper），
+        if sleeps >= max_iterations:
+            # 时钟没有前进（例如 no-op sleeper），
             # 不能凭猜测认定窗口已结束，保持 review。
             break
-        remaining = seconds - elapsed
-        sleeper(
-            min(RECONCILE_INTERVAL, remaining)
-            if remaining > 0
-            else 0
-        )
+        sleeper(min(RECONCILE_INTERVAL, seconds - elapsed))
         sleeps += 1
 
     if not allow_not_created:

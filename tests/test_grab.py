@@ -1153,6 +1153,96 @@ class ExecuteModeTests(unittest.TestCase):
         )
         self.assertEqual(fake_time.sleeps, [30, 30])
 
+    def test_reconcile_delayed_clock_jump_without_sleeps_stays_review(self):
+        orders = self.order_store()
+        order_id = orders.create_intent(
+            instance_name="grab-jump",
+            machine_id="m-1",
+            gpu_model="RTX 4090",
+            gpu_count=1,
+            image_id="base:img",
+            hourly_total=4.2,
+        )
+        order = orders.get(order_id)
+        orders.mark_status(order_id, "unknown", order["error"])
+        run = GrabRun(
+            target="a",
+            phase="review",
+            instance_name="grab-jump",
+            order_id=order_id,
+            image_id="base:img",
+            count=1,
+            max_hourly=5.0,
+            attempts=1,
+            consecutive_errors=0,
+            last_machine="m-1",
+            last_price=4.2,
+            message="",
+            created_at="2026-12-05T00:00:00Z",
+            updated_at="2026-12-05T00:00:00Z",
+        )
+        fake_time = FakeTime()
+        jumped = fake_time.current + timedelta(seconds=3600)
+        calls = {"count": 0}
+
+        def jump_clock():
+            calls["count"] += 1
+            if calls["count"] == 1:
+                return fake_time.clock()
+            return jumped
+
+        sleeps = []
+        result = reconcile_delayed(
+            FakeAdapter(),
+            orders,
+            run,
+            seconds=300,
+            sleeper=sleeps.append,
+            clock=jump_clock,
+        )
+        self.assertEqual(result, "review")
+        self.assertEqual(sleeps, [])
+        self.assertEqual(
+            orders.get(order_id)["status"], "unknown"
+        )
+
+    def test_reconcile_delayed_zero_seconds_rejected(self):
+        orders = self.order_store()
+        order_id = orders.create_intent(
+            instance_name="grab-zero",
+            machine_id="m-1",
+            gpu_model="RTX 4090",
+            gpu_count=1,
+            image_id="base:img",
+            hourly_total=4.2,
+        )
+        run = GrabRun(
+            target="a",
+            phase="review",
+            instance_name="grab-zero",
+            order_id=order_id,
+            image_id="base:img",
+            count=1,
+            max_hourly=5.0,
+            attempts=1,
+            consecutive_errors=0,
+            last_machine="m-1",
+            last_price=4.2,
+            message="",
+            created_at="2026-12-05T00:00:00Z",
+            updated_at="2026-12-05T00:00:00Z",
+        )
+        with self.assertRaises(ValueError):
+            reconcile_delayed(
+                FakeAdapter(),
+                orders,
+                run,
+                seconds=0,
+            )
+        self.assertEqual(
+            orders.get(order_id)["status"], "submitting"
+        )
+
     def test_reconcile_delayed_uncertain_never_not_created(self):
         orders = self.order_store()
         order_id = orders.create_intent(
