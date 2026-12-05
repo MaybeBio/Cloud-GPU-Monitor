@@ -609,6 +609,11 @@ class BMSOfferTests(unittest.TestCase):
         self.assertIsNone(offer.extra["price_per_month"])
         self.assertEqual(offer.extra["price_plans"], [])
 
+    def test_duplicate_bms_machine_raises(self):
+        item = copy.deepcopy(load("gpugeek_bms_page1.json")["data"]["list"][0])
+        with self.assertRaises(AdapterError):
+            self.adapter([item, item]).list_bms_offers(min_available=0)
+
     def test_invalid_bms_row_raises(self):
         item = copy.deepcopy(load("gpugeek_bms_page1.json")["data"]["list"][0])
         del item["count"]

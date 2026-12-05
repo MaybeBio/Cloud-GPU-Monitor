@@ -187,6 +187,7 @@ class GPUGeekAdapter:
         )
         checked_at = _format_time(self._clock())
         offers = []
+        seen = set()
         for row in rows:
             monthly = row["price_per_month"]
             plans = []
@@ -207,6 +208,11 @@ class GPUGeekAdapter:
                 f"{row['label_name'] or row['gpu_name']}:"
                 f"{row['disk'] or ''}"
             )
+            if machine_id in seen:
+                raise AdapterError(
+                    f"GPUGeek BMS 出现重复机器: {machine_id}"
+                )
+            seen.add(machine_id)
             offers.append(
                 GpuOffer(
                     platform=self.platform,

@@ -265,6 +265,19 @@ class LifecycleCliTests(unittest.TestCase):
         self.assertIn("实例不存在", err)
         self.assertEqual(adapter.calls, [])
 
+    def test_expiring_helper(self):
+        from datetime import datetime, timezone
+        from cloudgpu.cli import _expires_within
+
+        now = datetime(2026, 12, 5, tzinfo=timezone.utc)
+        self.assertTrue(_expires_within(
+            "2026-12-07T00:00:00Z", 3, now
+        ))
+        self.assertFalse(_expires_within(
+            "2026-12-20T00:00:00Z", 3, now
+        ))
+        self.assertFalse(_expires_within(None, 3, now))
+
     def test_balance(self):
         code, out, _ = self.run_cli(
             ["autodl", "balance", "--json"], LifecycleFakeAutoDL()

@@ -259,6 +259,23 @@ cloudgpu autodl balance --min 20
 
 `balance` 显示现金余额和代金券；`--min` 低于阈值返回 3，适合 cron。工具不充值、不保存支付信息。`instances` 在平台返回到期时间时显示，否则为 `-`。
 
+`instances --expiring 3` 只列出 3 天内到期的实例，适合做到期提醒。
+
+TUI/Web 默认不显示余额和到期，也不会查询账户。买了实例后，在 AutoDL 平台配置里显式开启：
+
+```json
+"platforms": {
+  "autodl": {
+    "token_file": "~/.cloudgpu/autodl.token",
+    "show_balance": true,
+    "min_balance": 20,
+    "expiry_days": 3
+  }
+}
+```
+
+开启后 TUI/Web 每 5 分钟查一次：没有实例时隐藏余额/到期信息；有实例时显示余额和即将到期数量，余额低于阈值显示提醒。余额接口失败只显示“余额未知”，不影响库存监控。默认关闭时零请求、界面不变。
+
 ### 下单和实例
 
 AutoDL 和共绩默认只做 dry-run，加 `--execute` 才会真实创建。执行时必须给价格上限。

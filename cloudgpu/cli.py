@@ -6,6 +6,7 @@ import os
 import sqlite3
 import sys
 from dataclasses import asdict
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional, Sequence
 
@@ -326,6 +327,10 @@ def build_parser() -> argparse.ArgumentParser:
         "instances", help="当前实例"
     )
     autodl_instances.add_argument("--json", action="store_true")
+    autodl_instances.add_argument(
+        "--expiring", type=float, default=None, metavar="DAYS",
+        help="只显示 DAYS 天内到期的实例",
+    )
     autodl_instances.add_argument("--token-file", default=None)
 
     autodl_stop = autodl_sub.add_parser(
@@ -3356,6 +3361,22 @@ def _run_autodl_order(args, *, active, env) -> int:
                 _print_autodl_result(result)
         elif command == "instances":
             rows = active.list_instances()
+            if args.expiring is not None:
+                if args.expiring < 0:
+                    print(
+                        "错误: --expiring 不能为负数",
+                        file=sys.stderr,
+                    )
+                    return 2
+                rows = [
+                    row for row in rows
+                    if _expires_within(
+                        row.deadline, args.expiring
+                    )
+                ]
+                rows.sort(
+                    key=lambda row: row.deadline or ""
+                )
             if args.json:
                 print(
                     json.dumps(
@@ -3466,6 +3487,23 @@ def _print_autodl_result(result) -> None:
     print(f"实例 ID {result.instance_uuid}")
     print(f"实例名  {result.plan.instance_name}")
     print(f"小时价  ¥{result.quote.hourly_total:.2f}")
+
+
+def _expires_within(value, days: float, now=None) -> bool:
+    if not value:
+        return False
+    if now is None:
+        now = datetime.now(timezone.utc)
+    try:
+        deadline = datetime.fromisoformat(
+            str(value).replace("Z", "+00:00")
+        )
+    except ValueError:
+        return False
+    if deadline.tzinfo is None:
+        deadline = deadline.replace(tzinfo=timezone.utc)
+    remaining = (deadline - now).total_seconds()
+    return 0 <= remaining <= days * 86400
 
 
 def _print_autodl_instances(rows) -> None:
