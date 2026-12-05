@@ -824,6 +824,34 @@ class MultiModelJobTests(unittest.TestCase):
         self.assertTrue(any(c[0] == "offers" for c in adapter.calls))
         self.assertTrue(any(c[0] == "bms" for c in adapter.calls))
 
+    def test_gpugeek_both_tolerates_model_missing_in_one_market(self):
+        from dataclasses import replace
+
+        cloud = gpugeek_offer()
+        bms = replace(
+            cloud,
+            service_kind="bms",
+            gpu_model="B200",
+            price_per_hour=None,
+            charge_type="monthly",
+        )
+        adapter = FakeGPUGeek(offers=[cloud])
+        adapter.list_bms_offers = lambda **kwargs: [bms]
+        job = build_jobs(
+            config([target(
+                "a", "gpugeek", kind="both",
+                gpu=("A100-SXM4-80G",),
+            )]),
+            adapters={"gpugeek": adapter},
+            notifier_builder=lambda names: RecordingNotifier(names),
+        )[0]
+        self.assertNotIsInstance(job, BrokenWatchJob)
+        self.assertIn(
+            "gpugeek|cloud|西北一区|A100-SXM4-80G|",
+            job.reset_prefixes,
+        )
+        self.assertIn("gpugeek|bms|", job.reset_prefixes)
+
     def test_gpugeek_bms_prefix(self):
         adapter = FakeGPUGeek(offers=[])
         job = build_jobs(

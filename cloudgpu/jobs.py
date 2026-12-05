@@ -602,12 +602,20 @@ def _gpugeek_fetch(
 def _gpugeek_prefixes(adapter, gpu, region, kinds) -> tuple:
     prefixes = []
     for kind in kinds:
-        prefixes.extend(
-            _gpugeek_kind_prefixes(
-                adapter, gpu, region, kind
+        try:
+            prefixes.extend(
+                _gpugeek_kind_prefixes(
+                    adapter, gpu, region, kind
+                )
             )
-        )
-    return tuple(prefixes)
+        except ValueError:
+            if len(kinds) == 1:
+                raise
+            # 型号/地区只存在于另一个市场时，不能把整个
+            # target 变成坏 job；该市场用宽前缀，告警仍由
+            # gpu_patterns/region 过滤。
+            prefixes.append(f"gpugeek|{kind}|")
+    return tuple(dict.fromkeys(prefixes))
 
 
 def _gpugeek_kind_prefixes(
