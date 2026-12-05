@@ -383,6 +383,55 @@ class GpuShareAdapter:
                     if ram_per_gpu is not None
                     else None
                 ),
+                "cpu_cores": _optional_int(
+                    info.get("cpuCoreNum"), "cpuCoreNum",
+                    machine_id,
+                ),
+                "cpu_per_gpu": _cpu_per_gpu(
+                    info.get("cpuCoreNum"), gpu_num, machine_id
+                ),
+                "rent_deadline": _optional_str_field(
+                    item.get("rentEndTime"),
+                    "rentEndTime",
+                    machine_id,
+                ),
+                "physical_cpu_num": _optional_int(
+                    info.get("physicalCpuNum"), "physicalCpuNum",
+                    machine_id,
+                ),
+                "disk_gb": (
+                    round(_size_gb(info.get("diskSize"), True), 1)
+                    if _size_gb(info.get("diskSize"), True)
+                    is not None
+                    else None
+                ),
+                "disk_type": _optional_str_field(
+                    info.get("diskType"), "diskType",
+                    machine_id,
+                ),
+                "driver_version": _optional_str_field(
+                    info.get("gpuDriverVersion"),
+                    "gpuDriverVersion",
+                    machine_id,
+                ),
+                "os_name": _optional_str_field(
+                    info.get("osName"), "osName", machine_id
+                ),
+                "net_upload_mbps": _net_mbps(
+                    info.get("netUploadSpeed"),
+                    "netUploadSpeed",
+                    machine_id,
+                ),
+                "net_download_mbps": _net_mbps(
+                    info.get("netDownloadSpeed"),
+                    "netDownloadSpeed",
+                    machine_id,
+                ),
+                "min_cuda_version": _optional_str_field(
+                    info.get("minCudaVersion"),
+                    "minCudaVersion",
+                    machine_id,
+                ),
                 "status": status,
                 "is_online": is_online,
                 "system": vm_type,
@@ -605,6 +654,40 @@ def _version_tuple(text):
     while len(parts) < 4:
         parts.append(0)
     return tuple(parts[:4])
+
+
+def _cpu_per_gpu(value, gpu_num, context):
+    cores = _optional_int(value, "cpuCoreNum", context)
+    if cores is None or gpu_num <= 0:
+        return None
+    return round(cores / gpu_num, 1)
+
+
+def _optional_int(value, field, context):
+    if value in (None, ""):
+        return None
+    return _as_int(value, field, context)
+
+
+def _optional_str_field(value, field, context):
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise AdapterError(
+            f"恒源云响应格式异常: {context}.{field} 非法"
+        )
+    return value
+
+
+def _net_mbps(value, field, context):
+    if value in (None, ""):
+        return None
+    number = _as_float(value, field, context)
+    if number < 0:
+        raise AdapterError(
+            f"恒源云响应格式异常: {context}.{field} 为负"
+        )
+    return round(number * 8 / 1_000_000, 1)
 
 
 def _size_gb(value, raw_bytes: bool):

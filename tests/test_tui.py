@@ -666,3 +666,37 @@ class AutoDLBalanceTuiTests(unittest.TestCase):
         self.assertIn("AutoDL ¥12.35", text)
         self.assertIn("⚠", text)
         self.assertIn("到期 2", text)
+
+
+class GpuShareDetailTests(unittest.TestCase):
+    def test_hardware_fields_are_shown(self):
+        item = replace(
+            offer(),
+            platform="gpushare",
+            extra={
+                "cpu_cores": 72,
+                "physical_cpu_num": 36,
+                "memory_total_gb": 251.5,
+                "ram_per_gpu_gb": 31.4,
+                "disk_gb": 7148.0,
+                "disk_type": "nvme",
+                "driver_version": "550.163.01",
+                "gpu_toolkit_version": "12.4",
+                "os_name": "ubuntu 22.04",
+                "net_upload_mbps": 200.0,
+                "net_download_mbps": 600.0,
+                "min_cuda_version": "8.0",
+            },
+        )
+        snap = Snapshot(
+            (SnapshotItem("a", item),), (), "t", 1, 1
+        )
+        lines = render_tui(
+            DashboardState(snap, None, "a", "b", False),
+            width=150,
+            height=30,
+            config_path="x",
+        )
+        text = "\n".join(lines)
+        for label in ("总内存", "物理核", "系统", "网络", "最低 CUDA"):
+            self.assertIn(label, text)

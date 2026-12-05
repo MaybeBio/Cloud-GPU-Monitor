@@ -378,6 +378,13 @@ function detailHtml(o) {
   if (extra.mem_per_gpu != null) pairs.push(["每卡内存", gb(extra.mem_per_gpu)]);
   if (extra.ram_per_gpu_gb != null) pairs.push(["每卡内存", extra.ram_per_gpu_gb + "G"]);
   if (extra.memory_gb != null) pairs.push(["内存", extra.memory_gb + "G"]);
+  if (extra.memory_total_gb != null) pairs.push(["总内存", extra.memory_total_gb + "G"]);
+  if (extra.physical_cpu_num != null) pairs.push(["物理核", extra.physical_cpu_num + " 核"]);
+  if (extra.os_name) pairs.push(["系统", extra.os_name]);
+  if (extra.net_upload_mbps != null || extra.net_download_mbps != null) {
+    pairs.push(["网络", `上行 ${extra.net_upload_mbps ?? "-"} Mbps / 下行 ${extra.net_download_mbps ?? "-"} Mbps`]);
+  }
+  if (extra.min_cuda_version) pairs.push(["最低 CUDA", extra.min_cuda_version]);
   if (extra.max_instance_disk_size != null) pairs.push(["数据盘", gb(extra.max_instance_disk_size)]);
   if (extra.max_data_disk_expand_size != null) pairs.push(["可扩容", gb(extra.max_data_disk_expand_size)]);
   if (extra.disk_gb != null) pairs.push(["磁盘", extra.disk_gb + "G"]);

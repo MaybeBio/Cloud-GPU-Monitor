@@ -490,3 +490,37 @@ class PricePlanTests(unittest.TestCase):
         self.assertEqual(plans["day"], 42.75)
         self.assertEqual(plans["week"], 286.9)
         self.assertEqual(plans["month"], 1100.1)
+
+
+class HardwareDetailTests(unittest.TestCase):
+    def test_parses_hardware_and_network_fields(self):
+        item = machine("m-1")
+        item["baseInfo"].update({
+            "cpuName": "Intel Xeon E5",
+            "cpuCoreNum": 72,
+            "physicalCpuNum": 36,
+            "diskSize": str(500 * 1024**3),
+            "diskType": "nvme",
+            "gpuDriverVersion": "550.163.01",
+            "osName": "ubuntu 22.04",
+            "netUploadSpeed": str(25_000_000),
+            "netDownloadSpeed": str(75_000_000),
+            "minCudaVersion": "8.0",
+        })
+        item["rentEndTime"] = "2027-12-21T11:44:00.000Z"
+        adapter, _ = make_adapter({1: page([item])})
+        offer = adapter.list_machines(min_free=0)[0]
+        self.assertEqual(offer.extra["cpu_cores"], 72)
+        self.assertEqual(offer.extra["physical_cpu_num"], 36)
+        self.assertEqual(offer.extra["disk_gb"], 500.0)
+        self.assertEqual(offer.extra["disk_type"], "nvme")
+        self.assertEqual(offer.extra["driver_version"], "550.163.01")
+        self.assertEqual(offer.extra["os_name"], "ubuntu 22.04")
+        self.assertEqual(offer.extra["net_upload_mbps"], 200.0)
+        self.assertEqual(offer.extra["net_download_mbps"], 600.0)
+        self.assertEqual(offer.extra["min_cuda_version"], "8.0")
+        self.assertEqual(offer.extra["cpu_per_gpu"], 18.0)
+        self.assertEqual(
+            offer.extra["rent_deadline"],
+            "2027-12-21T11:44:00.000Z",
+        )

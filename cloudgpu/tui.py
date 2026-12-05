@@ -548,6 +548,28 @@ def _detail_lines(row, width: int) -> list:
         pairs.append(
             ("每卡内存", f"{extra['ram_per_gpu_gb']}G")
         )
+    if extra.get("memory_total_gb") is not None:
+        pairs.append(("总内存", f"{extra['memory_total_gb']}G"))
+    if extra.get("physical_cpu_num") is not None:
+        pairs.append(("物理核", f"{extra['physical_cpu_num']} 核"))
+    if extra.get("os_name"):
+        pairs.append(("系统", str(extra["os_name"])))
+    if extra.get("net_upload_mbps") is not None or extra.get(
+        "net_download_mbps"
+    ) is not None:
+        up = extra.get("net_upload_mbps")
+        down = extra.get("net_download_mbps")
+        pairs.append(
+            (
+                "网络",
+                f"上行 {up if up is not None else '-'} Mbps / "
+                f"下行 {down if down is not None else '-'} Mbps",
+            )
+        )
+    if extra.get("min_cuda_version"):
+        pairs.append(
+            ("最低 CUDA", str(extra["min_cuda_version"]))
+        )
     base = extra.get("machine_base_info")
     if isinstance(base, dict):
         if base.get("memory") is not None:
