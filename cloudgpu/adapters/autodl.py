@@ -753,6 +753,16 @@ class AutoDLAdapter:
             raise AdapterError(
                 "AutoDL 响应格式异常: wallet/balance 不是对象"
             )
+        for key in ("assets", "voucher_balance"):
+            value = data.get(key)
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not math.isfinite(float(value))
+            ):
+                raise AdapterError(
+                    f"AutoDL 响应格式异常: wallet/balance.{key} 非法"
+                )
         return data
 
     def list_images(self, *, gpu_model: str) -> list:

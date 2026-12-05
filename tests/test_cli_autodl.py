@@ -227,6 +227,27 @@ class LifecycleCliTests(unittest.TestCase):
         self.assertEqual(adapter.calls, [("off", "inst-1")])
         self.assertIn("关机", out)
 
+    def test_stop_dry_run_json(self):
+        adapter = LifecycleFakeAutoDL()
+        code, out, _ = self.run_cli(
+            ["autodl", "stop", "inst-1", "--json"], adapter
+        )
+        self.assertEqual(code, 0)
+        payload = json.loads(out)
+        self.assertEqual(payload["status"], "dry-run")
+        self.assertEqual(adapter.calls, [])
+
+    def test_balance_query_failure_message(self):
+        class BadBalance(LifecycleFakeAutoDL):
+            def wallet_balance(self):
+                raise AuthFailedError("登录态失效")
+
+        code, _, err = self.run_cli(
+            ["autodl", "balance"], BadBalance()
+        )
+        self.assertEqual(code, 3)
+        self.assertNotIn("结果可能未知", err)
+
     def test_start_execute_calls_adapter(self):
         adapter = LifecycleFakeAutoDL()
         code, _, _ = self.run_cli(

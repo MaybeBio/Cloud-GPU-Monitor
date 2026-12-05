@@ -3067,11 +3067,25 @@ def _run_autodl_lifecycle(args, *, active) -> int:
             return 2
         action = "关机" if command == "stop" else "开机"
         if not args.execute:
-            print(
-                f"dry-run: 将{action}实例 {uuid} "
-                f"({match.name}, {match.status})"
-            )
-            print("确认后加 --execute")
+            if args.json:
+                print(
+                    json.dumps(
+                        {
+                            "platform": "autodl",
+                            "action": command,
+                            "instance_uuid": uuid,
+                            "name": match.name,
+                            "status": "dry-run",
+                        },
+                        ensure_ascii=False,
+                    )
+                )
+            else:
+                print(
+                    f"dry-run: 将{action}实例 {uuid} "
+                    f"({match.name}, {match.status})"
+                )
+                print("确认后加 --execute")
             return 0
         if command == "stop":
             active.power_off(uuid)
@@ -3107,11 +3121,15 @@ def _run_autodl_lifecycle(args, *, active) -> int:
         )
         return 3
     except AdapterError as exc:
-        print(
-            f"错误: {safe_error_text(exc)}；"
-            "结果可能未知，请到控制台核对",
-            file=sys.stderr,
-        )
+        detail = safe_error_text(exc)
+        if command == "balance":
+            print(f"错误: {detail}", file=sys.stderr)
+        else:
+            print(
+                f"错误: {detail}；"
+                "结果可能未知，请到控制台核对",
+                file=sys.stderr,
+            )
         return 3
 
 

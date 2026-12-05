@@ -1604,6 +1604,14 @@ class LifecycleTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             adapter.power_off("")
 
+    def test_wallet_balance_rejects_missing_assets(self):
+        adapter, _ = make_adapter({
+            "code": "Success",
+            "data": {"voucher_balance": 0},
+        })
+        with self.assertRaises(AdapterError):
+            adapter.wallet_balance()
+
     def test_wallet_balance_gets_wallet(self):
         adapter, calls = make_adapter({
             "code": "Success",
