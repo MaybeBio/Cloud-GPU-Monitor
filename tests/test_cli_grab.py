@@ -10,7 +10,7 @@ import cloudgpu.cli as cli_module
 from cloudgpu import grab as grab_module
 from cloudgpu.adapters.autodl import AutoDLImage, AutoDLQuote
 from cloudgpu.cli import main
-from cloudgpu.grab_store import GrabStore
+from cloudgpu.grab_store import GrabRun, GrabStore
 from cloudgpu.models import AdapterCapabilities, GpuOffer
 from cloudgpu.orders import OrderStore
 
@@ -297,6 +297,89 @@ class GrabCliTests(unittest.TestCase):
                     adapter=fake,
                     env=self.env,
                 )
+
+
+    def test_grab_reset_refuses_blocking_order(self):
+        fake = self.make(
+            machine_config(
+                grab={"image": "base:img", "max_hourly": 5}
+            )
+        )
+        orders = OrderStore(self.db)
+        order_id = orders.create_intent(
+            instance_name="grab-old",
+            machine_id="m-1",
+            gpu_model="RTX 4090",
+            gpu_count=1,
+            image_id="base:img",
+            hourly_total=4.2,
+        )
+        GrabStore(self.grab_db).save(
+            GrabRun(
+                target="a",
+                phase="submitting",
+                instance_name="grab-old",
+                order_id=order_id,
+                image_id="base:img",
+                count=1,
+                max_hourly=5.0,
+                attempts=1,
+                consecutive_errors=0,
+                last_machine="m-1",
+                last_price=4.2,
+                message="",
+                created_at="2026-12-05T00:00:00Z",
+                updated_at="2026-12-05T00:00:00Z",
+            )
+        )
+        code, _, err = run_cli(
+            self.args("reset"), fake, self.env
+        )
+        self.assertEqual(code, 4)
+        self.assertIn("未解决订单", err)
+        self.assertIsNotNone(GrabStore(self.grab_db).load("a"))
+        self.assertEqual(len(OrderStore(self.db).all()), 1)
+
+    def test_grab_reset_clears_without_blocking_keeps_orders(self):
+        fake = self.make(
+            machine_config(
+                grab={"image": "base:img", "max_hourly": 5}
+            )
+        )
+        orders = OrderStore(self.db)
+        order_id = orders.create_intent(
+            instance_name="grab-done",
+            machine_id="m-1",
+            gpu_model="RTX 4090",
+            gpu_count=1,
+            image_id="base:img",
+            hourly_total=4.2,
+        )
+        orders.mark_created(order_id, "u-1")
+        GrabStore(self.grab_db).save(
+            GrabRun(
+                target="a",
+                phase="success",
+                instance_name="grab-done",
+                order_id=order_id,
+                image_id="base:img",
+                count=1,
+                max_hourly=5.0,
+                attempts=1,
+                consecutive_errors=0,
+                last_machine="m-1",
+                last_price=4.2,
+                message="",
+                created_at="2026-12-05T00:00:00Z",
+                updated_at="2026-12-05T00:00:00Z",
+            )
+        )
+        code, _, _ = run_cli(
+            self.args("reset"), fake, self.env
+        )
+        self.assertEqual(code, 0)
+        self.assertIsNone(GrabStore(self.grab_db).load("a"))
+        self.assertEqual(len(OrderStore(self.db).all()), 1)
 
 
 if __name__ == "__main__":

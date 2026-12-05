@@ -623,6 +623,13 @@ def build_parser() -> argparse.ArgumentParser:
     grab.add_argument("--config", required=True)
     grab.add_argument("--target", required=True)
     grab.add_argument(
+        "action",
+        nargs="?",
+        choices=["reset"],
+        default=None,
+        help="reset: 清理无阻塞订单的抢卡状态",
+    )
+    grab.add_argument(
         "--image", default=None, metavar="ID"
     )
     grab.add_argument(
@@ -2038,6 +2045,11 @@ def _run_grab(args, *, adapter=None, env=None) -> int:
         print(f"错误: {exc}", file=sys.stderr)
         return 2
 
+    if getattr(args, "action", None) == "reset":
+        return _run_grab_reset(
+            args.target, env=resolved_env
+        )
+
     try:
         options = load_grab_options(
             config,
@@ -2121,6 +2133,39 @@ def _run_grab(args, *, adapter=None, env=None) -> int:
         return 3
 
     _print_grab_plan(plan, options)
+    return 0
+
+
+def _run_grab_reset(target, *, env=None) -> int:
+    """清理抢卡状态，但有未解决订单时拒绝，且绝不删除订单记录。"""
+    env = os.environ if env is None else env
+    grab_store = GrabStore(env.get("CLOUDGPU_GRAB_DB"))
+    order_store = OrderStore(env.get("CLOUDGPU_ORDERS_DB"))
+    run = grab_store.load(target)
+    if run is None:
+        print(f"target {target} 没有抢卡状态")
+        return 0
+
+    blocking = [
+        row
+        for row in order_store.blocking()
+        if (run.order_id is not None and row["id"] == run.order_id)
+        or (
+            run.instance_name is not None
+            and row["instance_name"] == run.instance_name
+        )
+    ]
+    if blocking:
+        ids = ", ".join(str(row["id"]) for row in blocking)
+        print(
+            f"错误: 存在未解决订单 {ids}，不能重置；"
+            "请先运行 autodl orders --reconcile",
+            file=sys.stderr,
+        )
+        return 4
+
+    grab_store.delete(target)
+    print(f"已清理 target {target} 的抢卡状态")
     return 0
 
 

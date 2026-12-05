@@ -9,6 +9,7 @@ from cloudgpu.autodl_buy import (
     BuyConstraints,
     NoCandidateError,
     execute_buy,
+    reconcile_orders,
 )
 from cloudgpu.config import load_config
 from cloudgpu.errors import (
@@ -119,6 +120,9 @@ class FakeAdapter:
         if self.create_error is not None:
             raise self.create_error
         return "u-1"
+
+    def list_instances(self, *, name=""):
+        return []
 
 
 def machine_target(**extra):
@@ -752,6 +756,154 @@ class ExecuteModeTests(unittest.TestCase):
         self.assertEqual(row.phase, "success")
         self.assertEqual(row.order_id, 7)
         self.assertEqual(row.attempts, 1)
+
+    def test_resume_created_order_writes_success_no_create(self):
+        orders = self.order_store()
+        store = self.grab_store()
+        first = FakeAdapter()
+        first.create_error = OrderUncertainError("timeout")
+        code = self.execute(
+            first,
+            orders,
+            store,
+            self.options(max_attempts=2),
+            max_cycles=1,
+        )
+        self.assertEqual(code, 4)
+        order = orders.blocking()[0]
+
+        class Instance:
+            uuid = "u-1"
+            name = order["instance_name"]
+
+        first.list_instances = lambda *, name="": [Instance()]
+        reconcile_orders(first, orders)
+        self.assertEqual(orders.blocking(), [])
+
+        second = FakeAdapter()
+        code = self.execute(
+            second,
+            orders,
+            store,
+            self.options(max_attempts=2),
+            max_cycles=2,
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(second.write_calls, [])
+        self.assertEqual(store.load("a").phase, "success")
+        self.assertEqual(len(orders.all()), 1)
+
+    def test_resume_not_created_starts_new_attempt(self):
+        orders = self.order_store()
+        store = self.grab_store()
+        first = FakeAdapter()
+        first.create_error = OrderUncertainError("timeout")
+        code = self.execute(
+            first,
+            orders,
+            store,
+            self.options(max_attempts=2),
+            max_cycles=1,
+        )
+        self.assertEqual(code, 4)
+        old = orders.blocking()[0]
+        orders.resolve_not_created(old["id"])
+        self.assertEqual(orders.blocking(), [])
+
+        second = FakeAdapter()
+        code = self.execute(
+            second,
+            orders,
+            store,
+            self.options(max_attempts=2),
+            max_cycles=2,
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(len(second.created), 1)
+        rows = orders.all()
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[0]["status"], "not_created")
+        self.assertEqual(rows[1]["status"], "created")
+        self.assertNotEqual(
+            rows[0]["instance_name"], rows[1]["instance_name"]
+        )
+
+    def test_resume_no_order_finds_instance_by_name(self):
+        store = self.grab_store()
+        store.save(
+            GrabRun(
+                target="a",
+                phase="submitting",
+                instance_name="grab-x",
+                order_id=None,
+                image_id="base:img",
+                count=1,
+                max_hourly=5.0,
+                attempts=1,
+                consecutive_errors=0,
+                last_machine="m-1",
+                last_price=4.2,
+                message="",
+                created_at="2026-12-05T00:00:00Z",
+                updated_at="2026-12-05T00:00:00Z",
+            )
+        )
+        adapter = FakeAdapter()
+
+        class Instance:
+            uuid = "u-x"
+            name = "grab-x"
+
+        adapter.list_instances = lambda *, name="": [Instance()]
+        orders = self.order_store()
+        code = self.execute(
+            adapter,
+            orders,
+            store,
+            self.options(max_attempts=1),
+            max_cycles=1,
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(adapter.write_calls, [])
+        self.assertEqual(orders.all(), [])
+        row = store.load("a")
+        self.assertEqual(row.phase, "success")
+        self.assertEqual(row.instance_name, "grab-x")
+
+    def test_resume_no_order_missing_instance_stays_review(self):
+        store = self.grab_store()
+        store.save(
+            GrabRun(
+                target="a",
+                phase="submitting",
+                instance_name="grab-x",
+                order_id=None,
+                image_id="base:img",
+                count=1,
+                max_hourly=5.0,
+                attempts=1,
+                consecutive_errors=0,
+                last_machine="m-1",
+                last_price=4.2,
+                message="",
+                created_at="2026-12-05T00:00:00Z",
+                updated_at="2026-12-05T00:00:00Z",
+            )
+        )
+        adapter = FakeAdapter()
+        adapter.list_instances = lambda *, name="": []
+        orders = self.order_store()
+        code = self.execute(
+            adapter,
+            orders,
+            store,
+            self.options(max_attempts=1),
+            max_cycles=2,
+        )
+        self.assertEqual(code, 4)
+        self.assertEqual(adapter.write_calls, [])
+        self.assertEqual(orders.all(), [])
+        self.assertEqual(store.load("a").phase, "review")
 
     def test_execute_lock_contention_returns_four(self):
         adapter = FakeAdapter()

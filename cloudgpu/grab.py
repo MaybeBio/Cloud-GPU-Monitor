@@ -3,7 +3,7 @@ from __future__ import annotations
 import random
 import sys
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
@@ -335,6 +335,41 @@ def _execute_loop(
     max_cycles,
 ) -> int:
     existing = grab_store.load(options.target)
+    blocking = order_store.blocking()
+
+    resume_run = None
+    if existing is not None and existing.phase in (
+        "submitting",
+        "review",
+    ):
+        resume_run = existing
+    elif blocking:
+        resume_run = _blocking_resume_run(
+            blocking[0], options, clock
+        )
+    if resume_run is not None:
+        code = resume_from_ledger(
+            adapter,
+            order_store,
+            resume_run,
+            grab_store,
+            clock=clock,
+        )
+        if code is not None:
+            return code
+        existing = grab_store.load(options.target)
+        blocking = order_store.blocking()
+
+    # success 是终态：已经创建过订单，绝不重复下单；
+    # 保持原记录不变，也不重置为 waiting。
+    # 当前设计没有 stopped 阶段，无需额外处理。
+    if existing is not None and existing.phase == "success":
+        print(
+            "抢卡已完成，不重复提交；如需重新抢卡请先清理状态",
+            file=sys.stderr,
+        )
+        return 0
+
     attempts = existing.attempts if existing else 0
     created_at = existing.created_at if existing else None
     instance_name = existing.instance_name if existing else None
@@ -363,7 +398,6 @@ def _execute_loop(
             **values,
         )
 
-    blocking = order_store.blocking()
     if blocking:
         ids = ", ".join(str(row["id"]) for row in blocking)
         save(
@@ -376,30 +410,6 @@ def _execute_loop(
             file=sys.stderr,
         )
         return 4
-
-    if existing is not None and existing.phase in (
-        "submitting",
-        "review",
-    ):
-        save(
-            "review",
-            f"抢卡状态为 {existing.phase}，需先对账",
-        )
-        print(
-            "错误: 上次抢卡结果未确认，请先对账",
-            file=sys.stderr,
-        )
-        return 4
-
-    # success 是终态：已经创建过订单，绝不重复下单；
-    # 保持原记录不变，也不重置为 waiting。
-    # 当前设计没有 stopped 阶段，无需额外处理。
-    if existing is not None and existing.phase == "success":
-        print(
-            "抢卡已完成，不重复提交；如需重新抢卡请先清理状态",
-            file=sys.stderr,
-        )
-        return 0
 
     cycles = 0
     while max_cycles is None or cycles < max_cycles:
@@ -541,6 +551,144 @@ def _execute_loop(
         return 0
 
     return 0
+
+
+def resume_from_ledger(
+    adapter,
+    order_store,
+    run,
+    grab_store,
+    *,
+    clock=None,
+) -> Optional[int]:
+    """按订单台账/实例名恢复中断的抢卡状态。
+
+    返回 None 表示旧订单确认未创建，可以继续正常抢卡；
+    返回 0/4 表示本次运行应以该退出码结束。
+    """
+    clock = clock or _utcnow
+    order_id = getattr(run, "order_id", None)
+    instance_name = getattr(run, "instance_name", None)
+
+    order = order_store.get(order_id) if order_id else None
+    if order is None and instance_name:
+        order = next(
+            (
+                row
+                for row in order_store.all()
+                if row["instance_name"] == instance_name
+            ),
+            None,
+        )
+
+    if order is not None:
+        status = order["status"]
+        if status == "created":
+            _replace_run_phase(
+                run,
+                grab_store,
+                "success",
+                f"订单 {order['id']} 已创建，无需重新提交",
+                clock,
+                order_id=order["id"],
+                instance_name=order["instance_name"],
+            )
+            return 0
+        if status == "not_created":
+            _replace_run_phase(
+                run,
+                grab_store,
+                "waiting",
+                "上次订单确认未创建，允许重新抢卡",
+                clock,
+                order_id=None,
+                instance_name=None,
+            )
+            return None
+        _replace_run_phase(
+            run,
+            grab_store,
+            "review",
+            f"订单 {order['id']} 状态为 {status}，需先对账",
+            clock,
+            order_id=order["id"],
+            instance_name=order["instance_name"],
+        )
+        return 4
+
+    if not instance_name:
+        _replace_run_phase(
+            run,
+            grab_store,
+            "review",
+            "无订单记录且无实例名，需人工核对",
+            clock,
+        )
+        return 4
+
+    rows = adapter.list_instances(name=instance_name)
+    match = next(
+        (
+            row
+            for row in rows
+            if getattr(row, "name", None) == instance_name
+            and getattr(row, "uuid", None)
+        ),
+        None,
+    )
+    if match is not None:
+        _replace_run_phase(
+            run,
+            grab_store,
+            "success",
+            f"按实例名找到已创建实例 {instance_name}",
+            clock,
+            instance_name=instance_name,
+        )
+        return 0
+
+    _replace_run_phase(
+        run,
+        grab_store,
+        "review",
+        f"未找到订单或实例 {instance_name}，需人工核对",
+        clock,
+        instance_name=instance_name,
+    )
+    return 4
+
+
+def _blocking_resume_run(row, options, clock):
+    now = _iso_now(clock)
+    return GrabRun(
+        target=options.target,
+        phase="review",
+        instance_name=row["instance_name"],
+        order_id=row["id"],
+        image_id=options.image_id,
+        count=options.count,
+        max_hourly=options.max_hourly,
+        attempts=0,
+        consecutive_errors=0,
+        last_machine=row["machine_id"],
+        last_price=row["hourly_total"],
+        message="",
+        created_at=now,
+        updated_at=now,
+    )
+
+
+def _replace_run_phase(
+    run, grab_store, phase, message, clock, **fields
+) -> None:
+    updated = replace(
+        run,
+        phase=phase,
+        message=message,
+        updated_at=_iso_now(clock),
+        **fields,
+    )
+    grab_store.save(updated)
 
 
 def _save_run(
