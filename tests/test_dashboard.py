@@ -501,6 +501,7 @@ class AutoDLBalanceDashboardTests(unittest.TestCase):
             return_value=snapshot(),
         ):
             service.refresh()
+        service._autodl_worker.join(1)
         state = service.state()
         self.assertTrue(state.autodl_balance["low"])
         self.assertAlmostEqual(state.autodl_balance["assets"], 12.345)
@@ -516,6 +517,7 @@ class AutoDLBalanceDashboardTests(unittest.TestCase):
             return_value=snapshot(),
         ):
             service.refresh()
+        service._autodl_worker.join(1)
         state = service.state()
         self.assertIsNone(state.autodl_balance)
         self.assertEqual(state.autodl_expiry, ())

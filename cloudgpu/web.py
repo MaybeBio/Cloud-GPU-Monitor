@@ -13,11 +13,16 @@ WEBUI_PATH = Path(__file__).with_name("webui.html")
 def create_web_server(service, *, host="127.0.0.1", port=8787):
     html = WEBUI_PATH.read_text(encoding="utf-8")
 
+    include_account = _is_loopback(host)
+
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
             path = self.path.split("?", 1)[0]
             if path == "/api/snapshot":
-                payload = snapshot_payload(service.state())
+                payload = snapshot_payload(
+                    service.state(),
+                    include_account=include_account,
+                )
                 body = json.dumps(
                     payload, ensure_ascii=False
                 ).encode("utf-8")

@@ -185,7 +185,7 @@ ssh -L 8787:127.0.0.1:8787 用户@服务器
 cloudgpu web --config ~/.cloudgpu/config.json --host 0.0.0.0 --allow-lan
 ```
 
-局域网模式没有登录鉴权，只应在可信网络使用。
+局域网模式没有登录鉴权，只应在可信网络使用。绑定非 loopback 时，Web 面板不会返回 AutoDL 余额和到期实例信息；需要这些信息请在服务器本机用 loopback 打开。
 
 ### Windows 桌面程序
 

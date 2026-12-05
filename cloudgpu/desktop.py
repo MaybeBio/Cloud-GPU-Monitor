@@ -276,6 +276,7 @@ class DesktopApp:
         self.after_id = self.root.after(1000, self._poll)
 
     def _render(self, state) -> None:
+        selected = self.tree.selection()
         for item in self.tree.get_children():
             self.tree.delete(item)
         self._items = list(
@@ -283,6 +284,11 @@ class DesktopApp:
         )
         for index, row in enumerate(desktop_rows(state)):
             self.tree.insert("", "end", values=row, iid=str(index))
+        if selected:
+            iid = selected[0]
+            if self.tree.exists(iid):
+                self.tree.selection_set(iid)
+                self.tree.focus(iid)
 
         self.status.set(desktop_status(state))
         self._show_detail()

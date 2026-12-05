@@ -1477,6 +1477,9 @@ def _run_single_watch(
     except AdapterError as exc:
         print(f"错误: {exc}", file=sys.stderr)
         return 3
+    except ValueError as exc:
+        print(f"错误: {exc}", file=sys.stderr)
+        return 2
 
     options = WatchOptions(
         platform=args.platform,

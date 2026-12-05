@@ -50,6 +50,7 @@ class DashboardService:
         self._autodl_lock = threading.Lock()
         self._autodl_cache = (None, (), None)
         self._autodl_cache_at = None
+        self._autodl_worker = None
         self._thread = None
 
     def refresh(self):
@@ -107,9 +108,6 @@ class DashboardService:
                 snapshot.targets_total > 0
                 and snapshot.targets_ok == 0
             )
-            balance, expiry, balance_error = (
-                self._refresh_autodl(finished_at)
-            )
             with self._lock:
                 self._state = DashboardState(
                     snapshot=snapshot,
@@ -126,15 +124,47 @@ class DashboardService:
                         if all_failed else finished
                     ),
                     stale=False,
-                    autodl_balance=balance,
-                    autodl_expiry=expiry,
-                    autodl_error=balance_error,
+                    autodl_balance=previous_balance,
+                    autodl_expiry=previous_expiry,
+                    autodl_error=previous_autodl_error,
                 )
+            self._start_autodl_refresh(finished_at)
             if all_failed:
                 return None
             return snapshot
         finally:
             self._refresh_lock.release()
+
+    def _start_autodl_refresh(self, now) -> None:
+        settings = (
+            getattr(self.config, "platforms", {}) or {}
+        ).get("autodl") or {}
+        if not settings.get("show_balance"):
+            return
+        worker = self._autodl_worker
+        if worker is not None and worker.is_alive():
+            return
+        worker = threading.Thread(
+            target=self._autodl_background,
+            args=(now,),
+            daemon=True,
+        )
+        self._autodl_worker = worker
+        worker.start()
+
+    def _autodl_background(self, now) -> None:
+        try:
+            balance, expiry, error = self._refresh_autodl(now)
+        except Exception as exc:
+            balance, expiry = None, ()
+            error = f"余额查询失败: {safe_error_text(exc)}"
+        with self._lock:
+            self._state = replace(
+                self._state,
+                autodl_balance=balance,
+                autodl_expiry=expiry,
+                autodl_error=error,
+            )
 
     def _refresh_autodl(self, now):
         settings = (
@@ -378,7 +408,9 @@ def snapshot_rows(snapshot) -> list:
     return rows
 
 
-def snapshot_payload(state: DashboardState) -> dict:
+def snapshot_payload(
+    state: DashboardState, *, include_account: bool = True
+) -> dict:
     snapshot = state.snapshot
     if snapshot is None:
         offers = []
@@ -423,16 +455,23 @@ def snapshot_payload(state: DashboardState) -> dict:
         "offers": offers,
         "errors": errors,
         "target_statuses": target_statuses,
-        "autodl_balance": state.autodl_balance,
-        "autodl_expiry": [
-            {
-                "uuid": row.uuid,
-                "name": row.name,
-                "deadline": row.deadline,
-            }
-            for row in (state.autodl_expiry or ())
-        ],
-        "autodl_error": state.autodl_error,
+        "autodl_balance": (
+            state.autodl_balance if include_account else None
+        ),
+        "autodl_expiry": (
+            [
+                {
+                    "uuid": row.uuid,
+                    "name": row.name,
+                    "deadline": row.deadline,
+                }
+                for row in (state.autodl_expiry or ())
+            ]
+            if include_account else []
+        ),
+        "autodl_error": (
+            state.autodl_error if include_account else None
+        ),
         "last_error": state.last_error,
         "last_started_at": state.last_started_at,
         "last_finished_at": state.last_finished_at,

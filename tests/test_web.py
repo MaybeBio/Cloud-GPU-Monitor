@@ -148,6 +148,11 @@ class WebServerTests(unittest.TestCase):
             payload["autodl_balance"]["assets"], 12.345
         )
         self.assertIn("autodl_expiry", payload)
+        hidden = snapshot_payload(
+            state_with_balance, include_account=False
+        )
+        self.assertIsNone(hidden["autodl_balance"])
+        self.assertEqual(hidden["autodl_expiry"], [])
 
     def test_404(self):
         port = self.serve(FakeService(state()))

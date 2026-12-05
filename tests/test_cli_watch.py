@@ -397,6 +397,13 @@ class SinglePlatformWatchTests(unittest.TestCase):
             for key in payload["inventory"]
         ))
 
+    def test_invalid_filter_exits_two(self):
+        code, _, err = self.run_once(
+            "matpool", FakeMatpoolWatch(), "--gpu", "nope"
+        )
+        self.assertEqual(code, 2)
+        self.assertIn("型号不存在", err)
+
     def test_gpugeek_bms_watch(self):
         code, out, err = self.run_once(
             "gpugeek", FakeGPUGeekWatch(),
