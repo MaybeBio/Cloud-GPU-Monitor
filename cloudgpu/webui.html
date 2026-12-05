@@ -326,6 +326,12 @@ function detailHtml(o) {
   if (extra.max_instance_disk_size != null) pairs.push(["数据盘", gb(extra.max_instance_disk_size)]);
   if (extra.max_data_disk_expand_size != null) pairs.push(["可扩容", gb(extra.max_data_disk_expand_size)]);
   if (extra.disk_gb != null) pairs.push(["磁盘", extra.disk_gb + "G"]);
+  if (extra.price_per_month != null) pairs.push(["整机月价", price(extra.price_per_month)]);
+  if (extra.gpu_num != null) pairs.push(["整机 GPU", extra.gpu_num + " 张"]);
+  if (extra.disk) pairs.push(["磁盘", extra.disk]);
+  if (extra.nic) pairs.push(["网卡", extra.nic]);
+  if (extra.channel) pairs.push(["渠道", extra.channel]);
+  if (extra.label_name) pairs.push(["规格", extra.label_name]);
   if (extra.driver_version || extra.driver) pairs.push(["驱动", extra.driver_version || extra.driver]);
   if (extra.highest_cuda_version || extra.max_cuda) pairs.push(["CUDA", "≤ " + (extra.highest_cuda_version || extra.max_cuda)]);
   if (extra.gpu_toolkit_version) pairs.push(["CUDA", extra.gpu_toolkit_version]);
