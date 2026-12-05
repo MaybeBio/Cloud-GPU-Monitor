@@ -51,8 +51,6 @@ pipx install "git+https://github.com/MaybeBio/Cloud-GPU-Monitor.git"
 ```bash
 git clone https://github.com/MaybeBio/Cloud-GPU-Monitor.git
 cd Cloud-GPU-Monitor
-python3 -m venv .venv
-source .venv/bin/activate
 pip install -e .
 ```
 
@@ -135,7 +133,7 @@ GPUGeek BMS 是整机月租：`total` 为空，`HOUR/DAY/WEEK` 显示 `-`，`MON
 token 只放在本机，权限 600：
 
 ```bash
-printf '%s' '你的token' > ~/.cloudgpu/autodl.token
+# ~/.cloudgpu/autodl.token
 chmod 600 ~/.cloudgpu/autodl.token
 ```
 
