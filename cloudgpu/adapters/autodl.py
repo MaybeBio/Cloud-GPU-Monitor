@@ -5,6 +5,7 @@ import json
 import math
 import os
 import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -675,7 +676,7 @@ class AutoDLAdapter:
             machine_id=machine_id,
             price_per_hour=price,
             charge_type="payg",
-            url=self.MARKET_URL,
+            url=_machine_create_url(item, machine_id),
             checked_at=checked_at,
             extra={
                 "machine_alias": item.get("machine_alias"),
@@ -1211,6 +1212,23 @@ _AUTODL_PLAN_UNITS = {
     "monthly": "month",
     "yearly": "year",
 }
+
+
+def _machine_create_url(item, machine_id: str) -> str:
+    region_sign = item.get("region_sign")
+    if (
+        isinstance(region_sign, str)
+        and region_sign
+        and isinstance(machine_id, str)
+        and machine_id
+    ):
+        return (
+            "https://www.autodl.com/create/"
+            f"{urllib.parse.quote(region_sign, safe='')}/"
+            f"{urllib.parse.quote(machine_id, safe='')}/"
+            "1/payg"
+        )
+    return MARKET_URL
 
 
 def _autodl_price_plans(item, machine_id: str) -> list:

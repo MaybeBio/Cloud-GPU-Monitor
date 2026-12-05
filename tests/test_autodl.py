@@ -6,7 +6,7 @@ import unittest
 from datetime import datetime, timezone
 from pathlib import Path
 
-from cloudgpu.adapters.autodl import AutoDLAdapter
+from cloudgpu.adapters.autodl import AutoDLAdapter, _machine_create_url
 from cloudgpu.errors import (
     AdapterError,
     AuthFailedError,
@@ -1580,6 +1580,22 @@ class PricePlanTests(unittest.TestCase):
         self.assertEqual(plans["hour"]["price"], 2.08)
         self.assertEqual(plans["day"]["price"], 46.55)
         self.assertEqual(plans["month"]["price"], 1136.2)
+
+
+class MachineUrlTests(unittest.TestCase):
+    def test_machine_create_url(self):
+        self.assertEqual(
+            _machine_create_url(
+                {"region_sign": "west-C"}, "abc123"
+            ),
+            "https://www.autodl.com/create/west-C/abc123/1/payg",
+        )
+
+    def test_machine_create_url_fallback(self):
+        self.assertEqual(
+            _machine_create_url({}, "abc123"),
+            "https://www.autodl.com/market/list",
+        )
 
 
 class LifecycleTests(unittest.TestCase):

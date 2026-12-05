@@ -150,7 +150,7 @@
   }
   .detail-panel {
     position: fixed; top: 0; right: 0; bottom: 0; z-index: 50;
-    width: min(440px, 94vw); overflow-y: auto;
+    width: min(560px, 94vw); overflow-y: auto;
     margin: 0; border: 0; border-left: 1px solid var(--line);
     border-radius: 0; background: var(--panel);
     padding: 16px 16px 24px;
@@ -166,8 +166,8 @@
   .machine-list { display: grid; gap: 8px; margin-top: 10px; }
   .machine-card {
     border: 1px solid var(--line); border-radius: 8px;
-    background: var(--panel-2); padding: 9px 10px;
-    font-size: 12px; color: var(--muted);
+    background: var(--panel-2); padding: 12px 14px;
+    font-size: 13px; color: var(--muted);
   }
   .machine-card .machine-head {
     display: flex; flex-wrap: wrap; gap: 8px;
@@ -177,6 +177,16 @@
   .machine-card .machine-head b { font-size: 13px; }
   .machine-card .machine-head .price { color: var(--accent); }
   .machine-card a { color: var(--accent); }
+  .machine-card .machine-desc {
+    color: var(--muted); line-height: 1.5; margin: 0 0 6px;
+    overflow-wrap: anywhere;
+  }
+  .machine-plans { display: flex; flex-wrap: wrap; gap: 5px; margin: 2px 0 6px; }
+  .machine-plans span {
+    border: 1px solid var(--line); border-radius: 6px;
+    padding: 1px 6px; color: var(--accent);
+    font-variant-numeric: tabular-nums;
+  }
   .machine-specs {
     display: flex; flex-wrap: wrap; gap: 3px 12px;
     line-height: 1.65; margin: 4px 0 6px;
@@ -382,6 +392,9 @@ function targetBad(o) {
 function machineCardHtml(m) {
   const e = m.extra || {};
   const parts = [];
+  if (e.machine_name && e.machine_name !== e.machine_alias) parts.push(`机型 ${e.machine_name}`);
+  if (m.region) parts.push(`地区 ${m.region}`);
+  if (m.machine_id) parts.push(`ID ${m.machine_id}`);
   if (e.cpu_name) parts.push(`CPU ${e.cpu_name}`);
   if (e.cpu_per_gpu != null) parts.push(`每卡 CPU ${e.cpu_per_gpu} 核`);
   if (e.mem_per_gpu != null) parts.push(`每卡内存 ${gb(e.mem_per_gpu)}`);
@@ -389,15 +402,34 @@ function machineCardHtml(m) {
   if (e.max_data_disk_expand_size != null) parts.push(`可扩容 ${gb(e.max_data_disk_expand_size)}`);
   if (e.driver_version) parts.push(`驱动 ${e.driver_version}`);
   if (e.highest_cuda_version) parts.push(`CUDA ≤ ${e.highest_cuda_version}`);
+  if (e.disk_type) parts.push(`磁盘类型 ${e.disk_type}`);
   if (e.rent_deadline) parts.push(`可租至 ${localTime(e.rent_deadline)}`);
+  if (e.gpu_order_num != null) parts.push(`已订卡 ${e.gpu_order_num}`);
+  if (e.binding_instance_num != null) parts.push(`绑定实例 ${e.binding_instance_num}`);
+  if (e.max_instance_num != null) parts.push(`实例上限 ${e.max_instance_num}`);
+  if (e.floating_point_hash_rate) parts.push(`算力 ${e.floating_point_hash_rate}`);
+  const planLabels = {hour: "按量/时", day: "包日", week: "包周", month: "包月", year: "包年"};
+  const planHtml = (e.price_plans || []).map(plan => {
+    const label = planLabels[plan.unit] || plan.unit;
+    let text = `${label} ${price(plan.price)}`;
+    if (plan.original != null && Math.abs(plan.original - plan.price) > 0.005) {
+      text += ` 原价 ${price(plan.original)}`;
+    }
+    if (plan.member != null && Math.abs(plan.member - plan.price) > 0.005) {
+      text += ` 会员 ${price(plan.member)}`;
+    }
+    return `<span>${esc(text)}</span>`;
+  }).join("");
   return `<div class="machine-card">
     <div class="machine-head">
       <b>${esc(e.machine_alias || m.machine_id || "机器")}</b>
       <span>${esc(freeText(m))}</span>
       <span class="price">${esc(price(planPrice(m, "hour")))}/时</span>
     </div>
-    <div>${esc(parts.join(" · ") || "暂无更多规格")}</div>
-    ${m.url ? `<a href="${esc(m.url)}" target="_blank" rel="noopener">打开租用页</a>` : ""}
+    ${e.description ? `<div class="machine-desc">${esc(e.description)}</div>` : ""}
+    ${planHtml ? `<div class="machine-plans">${planHtml}</div>` : ""}
+    <div class="machine-specs">${parts.map(part => `<span>${esc(part)}</span>`).join("") || "<span>暂无更多规格</span>"}</div>
+    ${m.url ? `<a href="${esc(m.url)}" target="_blank" rel="noopener noreferrer">打开租用页</a>` : ""}
   </div>`;
 }
 async function loadAutodlMachines(button) {
