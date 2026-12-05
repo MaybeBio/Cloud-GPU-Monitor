@@ -2088,8 +2088,12 @@ def _run_grab(args, *, adapter=None, env=None) -> int:
         except AuthRequiredError as exc:
             print(f"错误: {exc}", file=sys.stderr)
             return 2
-        except AuthFailedError as exc:
-            print(f"错误: {exc}", file=sys.stderr)
+        except AuthFailedError:
+            print(
+                "错误: 鉴权失败，需要重新获取凭据。"
+                f"{_credential_hint('autodl')}",
+                file=sys.stderr,
+            )
             return 5
         except (BuyBlockedError, ValueError) as exc:
             print(f"错误: {exc}", file=sys.stderr)
@@ -2152,8 +2156,12 @@ def _run_grab(args, *, adapter=None, env=None) -> int:
     except AuthRequiredError as exc:
         print(f"错误: {exc}", file=sys.stderr)
         return 2
-    except AuthFailedError as exc:
-        print(f"错误: {exc}", file=sys.stderr)
+    except AuthFailedError:
+        print(
+            "错误: 鉴权失败，需要重新获取凭据。"
+            f"{_credential_hint('autodl')}",
+            file=sys.stderr,
+        )
         return 5
     except (BuyBlockedError, ValueError) as exc:
         print(f"错误: {exc}", file=sys.stderr)

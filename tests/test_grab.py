@@ -1615,14 +1615,16 @@ class ExecuteModeTests(unittest.TestCase):
         adapter = FakeAdapter()
         adapter.create_error = AuthFailedError(token)
         notifier = RecordingNotifier()
-        code = self.execute(
-            adapter,
-            self.order_store(),
-            self.grab_store(),
-            self.options(max_attempts=1),
-            max_cycles=1,
-            notifier=notifier,
-        )
+        err = io.StringIO()
+        with redirect_stderr(err):
+            code = self.execute(
+                adapter,
+                self.order_store(),
+                self.grab_store(),
+                self.options(max_attempts=1),
+                max_cycles=1,
+                notifier=notifier,
+            )
         self.assertEqual(code, 5)
         paused = [
             event
@@ -1632,6 +1634,8 @@ class ExecuteModeTests(unittest.TestCase):
         self.assertEqual(len(paused), 1)
         self.assertIn("token", paused[0].body)
         self.assertNotIn(token, paused[0].body)
+        self.assertIn("token", err.getvalue())
+        self.assertNotIn(token, err.getvalue())
 
     def test_execute_attempt_exhaustion_sends_stopped(self):
         store = self.grab_store()
@@ -1710,6 +1714,111 @@ class ExecuteModeTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(len(adapter.created), 1)
         self.assertIn("通知失败", err.getvalue())
+
+    def test_resume_success_sends_created_notification(self):
+        store = self.grab_store()
+        self._resume_run(store, phase="submitting")
+
+        class Instance:
+            uuid = "u-x"
+            name = "grab-x"
+
+        adapter = FakeAdapter()
+        adapter.list_instances = lambda *, name="": [Instance()]
+        notifier = RecordingNotifier()
+        code = self.execute(
+            adapter,
+            self.order_store(),
+            store,
+            self.options(max_attempts=1),
+            max_cycles=2,
+            notifier=notifier,
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(len(notifier.events), 1)
+        self.assertEqual(notifier.events[0].kind, "created")
+        self.assertIn("grab-x", notifier.events[0].body)
+
+    def test_resume_review_sends_review_notification(self):
+        store = self.grab_store()
+        self._resume_run(store, phase="review")
+        adapter = FakeAdapter()
+        adapter.list_instances = lambda *, name="": []
+        notifier = RecordingNotifier()
+        code = self.execute(
+            adapter,
+            self.order_store(),
+            store,
+            self.options(max_attempts=1),
+            max_cycles=2,
+            notifier=notifier,
+        )
+        self.assertEqual(code, 4)
+        self.assertEqual(len(notifier.events), 1)
+        event = notifier.events[0]
+        self.assertEqual(event.kind, "review")
+        self.assertIn("未找到订单或实例", event.body)
+        self.assertIn(
+            "cloudgpu autodl orders --reconcile", event.body
+        )
+
+    def test_resume_auth_sends_review_with_hint_not_token(self):
+        token = "secret-token-value"
+        store = self.grab_store()
+        self._resume_run(store, phase="review")
+
+        def fail(*, name=""):
+            raise AuthFailedError(token)
+
+        adapter = FakeAdapter()
+        adapter.list_instances = fail
+        notifier = RecordingNotifier()
+        err = io.StringIO()
+        with redirect_stderr(err):
+            code = self.execute(
+                adapter,
+                self.order_store(),
+                store,
+                self.options(max_attempts=1),
+                max_cycles=2,
+                notifier=notifier,
+            )
+        self.assertEqual(code, 5)
+        self.assertEqual(len(notifier.events), 1)
+        event = notifier.events[0]
+        self.assertEqual(event.kind, "review")
+        self.assertIn("token", event.body)
+        self.assertNotIn(token, event.body)
+        self.assertIn("token", err.getvalue())
+        self.assertNotIn(token, err.getvalue())
+        self.assertEqual(store.load("a").phase, "review")
+
+    def test_resume_adapter_error_sends_review_notification(self):
+        store = self.grab_store()
+        self._resume_run(store, phase="review")
+
+        def fail(*, name=""):
+            raise OrderUncertainError("broken")
+
+        adapter = FakeAdapter()
+        adapter.list_instances = fail
+        notifier = RecordingNotifier()
+        code = self.execute(
+            adapter,
+            self.order_store(),
+            store,
+            self.options(max_attempts=1),
+            max_cycles=2,
+            notifier=notifier,
+        )
+        self.assertEqual(code, 3)
+        self.assertEqual(len(notifier.events), 1)
+        event = notifier.events[0]
+        self.assertEqual(event.kind, "review")
+        self.assertIn("按实例名核对失败: broken", event.body)
+        self.assertIn(
+            "cloudgpu autodl orders --reconcile", event.body
+        )
 
     def test_execute_respects_existing_attempt_budget(self):
         store = self.grab_store()

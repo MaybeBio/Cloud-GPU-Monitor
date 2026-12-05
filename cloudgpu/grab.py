@@ -483,9 +483,9 @@ def _execute_loop(
                 _review_event(options, instance_name),
             )
             return 4
-        except AuthFailedError as exc:
-            save("paused", f"鉴权失败: {exc}")
-            print(f"错误: {exc}", file=sys.stderr)
+        except AuthFailedError:
+            save("paused", _auth_failure_text())
+            print(f"错误: {_auth_failure_text()}", file=sys.stderr)
             _notify(notifier, _paused_event())
             return 5
         except AdapterError as exc:
@@ -652,13 +652,13 @@ def _execute_loop(
                 _review_event(options, instance_name),
             )
             return 4
-        except AuthFailedError as exc:
+        except AuthFailedError:
             save(
                 "paused",
-                f"鉴权失败: {exc}",
+                _auth_failure_text(),
                 attempts_value=attempts,
             )
-            print(f"错误: {exc}", file=sys.stderr)
+            print(f"错误: {_auth_failure_text()}", file=sys.stderr)
             _notify(notifier, _paused_event())
             return 5
         except NoCandidateError as exc:
@@ -760,9 +760,10 @@ def reconcile_delayed(
     while True:
         try:
             rows = adapter.list_instances(name=instance_name)
-        except AuthFailedError as exc:
+        except AuthFailedError:
             print(
-                f"错误: 延迟创建核对鉴权失败: {exc}",
+                "错误: 延迟创建核对鉴权失败，需要重新获取凭据。"
+                f"{_credential_hint('autodl')}",
                 file=sys.stderr,
             )
             return "review"
@@ -957,16 +958,16 @@ def resume_from_ledger(
 
     try:
         rows = adapter.list_instances(name=instance_name)
-    except AuthFailedError as exc:
+    except AuthFailedError:
         _replace_run_phase(
             run,
             grab_store,
             "review",
-            f"按实例名核对时鉴权失败: {exc}",
+            _auth_failure_text(),
             clock,
             instance_name=instance_name,
         )
-        print(f"错误: {exc}", file=sys.stderr)
+        print(f"错误: {_auth_failure_text()}", file=sys.stderr)
         return 5
     except AdapterError as exc:
         _replace_run_phase(
@@ -1122,13 +1123,26 @@ def _notify_resume(
             )
         return
     name = run.instance_name if run is not None else None
-    if code == 4:
+    reason = run.message if run is not None else None
+    if code == 3:
         _notify(
             notifier,
-            _review_event(options, name),
+            _review_event(options, name, reason),
+        )
+    elif code == 4:
+        _notify(
+            notifier,
+            _review_event(options, name, reason),
         )
     elif code == 5:
-        _notify(notifier, _paused_event())
+        _notify(notifier, _auth_review_event(options, name))
+
+
+def _auth_failure_text() -> str:
+    return (
+        "鉴权失败，需要重新获取凭据。"
+        f"{_credential_hint('autodl')}"
+    )
 
 
 def _created_event(
@@ -1153,10 +1167,26 @@ def _created_event(
     )
 
 
-def _review_event(options, instance_name) -> AlertEvent:
+def _review_event(options, instance_name, reason=None) -> AlertEvent:
+    name = instance_name or "未知"
+    body = f"实例 {name} 需要人工核对"
+    if reason:
+        body += f"\n原因 {reason}"
+    body += (
+        "\n下一步: cloudgpu autodl orders --reconcile"
+    )
+    return AlertEvent(
+        "review",
+        f"AutoDL 抢卡待核对 {name}",
+        body,
+    )
+
+
+def _auth_review_event(options, instance_name) -> AlertEvent:
     name = instance_name or "未知"
     body = (
-        f"实例 {name} 需要人工核对\n"
+        f"实例 {name} 鉴权失败，需要人工核对\n"
+        f"{_credential_hint('autodl')}\n"
         "下一步: cloudgpu autodl orders --reconcile"
     )
     return AlertEvent(

@@ -352,6 +352,24 @@ class GrabCliTests(unittest.TestCase):
         )
         self.assertEqual(code, 5)
 
+    def test_shadow_auth_failure_exit_five(self):
+        fake = self.make(
+            machine_config(
+                grab={"image": "base:img", "max_hourly": 5}
+            )
+        )
+
+        def fail(*args, **kwargs):
+            raise AuthFailedError("expired")
+
+        fake.search_candidates = fail
+        code, _, err = run_cli(
+            self.args("--shadow"), fake, self.env
+        )
+        self.assertEqual(code, 5)
+        self.assertIn("token", err)
+        self.assertNotIn("expired", err)
+
     def test_execute_requires_attempt_cap(self):
         fake = self.make(
             machine_config(
