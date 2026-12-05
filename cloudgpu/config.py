@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
@@ -38,6 +40,17 @@ CREDENTIAL_KEYS = {
     "authorization",
 }
 NOTIFY_CHANNELS = set(CHANNEL_ENV) | {"terminal", "desktop"}
+GRAB_KEYS = {
+    "image",
+    "count",
+    "max_hourly",
+    "max_attempts",
+    "deadline",
+    "interval",
+    "reject_review_seconds",
+    "name_prefix",
+}
+NAME_PREFIX_PATTERN = re.compile(r"[A-Za-z0-9_-]+")
 
 
 @dataclass(frozen=True)
@@ -186,6 +199,7 @@ def _parse_target(item, index: int, platforms: dict) -> TargetConfig:
             "min_vram",
             "min_ram",
             "min_cuda",
+            "grab",
         }
         _check_keys(item, allowed, label)
         scope = item.get("scope", "region")
@@ -232,6 +246,13 @@ def _parse_target(item, index: int, platforms: dict) -> TargetConfig:
             raise ConfigError(
                 f"{label} 机器级需要恰好一个 region 和一个 gpu"
             )
+        grab = None
+        if "grab" in item:
+            if scope != "machine":
+                raise ConfigError(
+                    f"{label}.grab 仅适用于机器级 target"
+                )
+            grab = _parse_grab(item["grab"], f"{label}.grab")
         options = {
             "scope": scope,
             "regions": regions,
@@ -243,6 +264,8 @@ def _parse_target(item, index: int, platforms: dict) -> TargetConfig:
             "min_ram": min_ram,
             "min_cuda": min_cuda,
         }
+        if grab is not None:
+            options["grab"] = grab
     elif platform in ("gongji", "matpool", "gpugeek"):
         allowed = COMMON_TARGET_KEYS | {
             "gpu",
@@ -324,6 +347,97 @@ def _check_keys(mapping: dict, allowed: set, label: str) -> None:
             )
         if key not in allowed:
             raise ConfigError(f"{label} 未知字段: {key}")
+
+
+def _parse_grab(value, field: str) -> dict:
+    if not isinstance(value, dict):
+        raise ConfigError(f"{field} 必须是对象")
+    _check_keys(value, GRAB_KEYS, field)
+
+    image = value.get("image")
+    if not isinstance(image, str) or not image.strip():
+        raise ConfigError(f"{field}.image 必须是非空字符串")
+
+    if "max_hourly" not in value:
+        raise ConfigError(f"{field}.max_hourly 必填")
+    max_hourly = _positive_number(
+        value["max_hourly"], f"{field}.max_hourly"
+    )
+
+    count = _int_at_least(
+        value.get("count", 1), f"{field}.count", 1
+    )
+
+    max_attempts = None
+    if "max_attempts" in value:
+        max_attempts = _int_at_least(
+            value["max_attempts"], f"{field}.max_attempts", 1
+        )
+
+    deadline = None
+    if "deadline" in value:
+        deadline = _parse_deadline(
+            value["deadline"], f"{field}.deadline"
+        )
+
+    interval = _number(
+        value.get("interval", 15), f"{field}.interval", minimum=5
+    )
+    reject_review_seconds = _number(
+        value.get("reject_review_seconds", 300),
+        f"{field}.reject_review_seconds",
+        minimum=30,
+    )
+
+    name_prefix = value.get("name_prefix", "cloudgpu")
+    if not isinstance(name_prefix, str) or not NAME_PREFIX_PATTERN.fullmatch(
+        name_prefix
+    ):
+        raise ConfigError(
+            f"{field}.name_prefix 只允许字母、数字、- 和 _"
+        )
+
+    return {
+        "image": image.strip(),
+        "count": count,
+        "max_hourly": max_hourly,
+        "max_attempts": max_attempts,
+        "deadline": deadline,
+        "interval": interval,
+        "reject_review_seconds": reject_review_seconds,
+        "name_prefix": name_prefix,
+    }
+
+
+def _positive_number(value, field: str) -> float:
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or value <= 0
+    ):
+        raise ConfigError(f"{field} 必须是正数")
+    return float(value)
+
+
+def _int_at_least(value, field: str, minimum: int) -> int:
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, int)
+        or value < minimum
+    ):
+        raise ConfigError(f"{field} 必须是 >={minimum} 的整数")
+    return value
+
+
+def _parse_deadline(value, field: str) -> datetime:
+    if not isinstance(value, str) or not value.strip():
+        raise ConfigError(f"{field} 必须是 ISO8601 字符串")
+    try:
+        return datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        raise ConfigError(
+            f"{field} 不是合法的 ISO8601 时间"
+        ) from None
 
 
 def _number(value, field: str, minimum: float) -> float:
