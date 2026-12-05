@@ -4,6 +4,7 @@ import sys
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -415,6 +416,41 @@ class ViewTests(unittest.TestCase):
         self.assertEqual(view.selected, 9)
         self.assertEqual(view.scroll, 5)
 
+    def test_footer_lists_sort_keys(self):
+        lines = render_tui(
+            state(), width=150, height=30, config_path="x"
+        )
+        text = "\n".join(lines)
+        for hint in (
+            "1按量", "2包日", "3包周", "4包月",
+            "s 排序", "? 帮助", "q 退出",
+        ):
+            self.assertIn(hint, text)
+
+    def test_detail_disk_and_cuda_labels(self):
+        item = replace(
+            offer(),
+            extra={
+                "max_instance_disk_size": 50 * 1024**3,
+                "max_data_disk_expand_size": 2881 * 1024**3,
+                "highest_cuda_version": "13.2",
+            },
+        )
+        snap = Snapshot(
+            (SnapshotItem("a", item),), (), "t", 1, 1
+        )
+        lines = render_tui(
+            DashboardState(snap, None, "a", "b", False),
+            width=150,
+            height=30,
+            config_path="x",
+        )
+        text = "\n".join(lines)
+        self.assertIn("数据盘", text)
+        self.assertIn("可扩容", text)
+        self.assertIn("≤ 13.2", text)
+        self.assertNotIn("系统盘", text)
+
     def test_price_columns_in_header(self):
         lines = render_tui(
             state(), width=120, height=20, config_path="x"
@@ -450,7 +486,7 @@ class ViewTests(unittest.TestCase):
             height=12,
             config_path="x",
         )
-        self.assertIn("行 3-7 / 10", "\n".join(lines))
+        self.assertIn("行 4-7 / 10", "\n".join(lines))
 
 
 class TuiArgsTests(unittest.TestCase):

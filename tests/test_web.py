@@ -108,7 +108,7 @@ class WebServerTests(unittest.TestCase):
             "min-free", "max-price", "sort-select",
             "interval-select", "stale-banner", "cards",
             "数据状态", "等待第一次刷新", "detail", "价格方案",
-            "包日", "包周", "包月",
+            "包日", "包周", "包月", "数据盘", "可扩容", "≤ ",
         ):
             self.assertIn(element, text)
 

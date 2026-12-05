@@ -290,7 +290,7 @@ class MatpoolAdapter:
         region = DOMAIN_NAMES.get(domain, f"domain-{domain}")
         ram_per_gpu = round(ram_mb / 1024, 1)
         price_plans = _matpool_price_plans(
-            hardware, price_per_hour, str(agent_id)
+            item, price_per_hour, str(agent_id)
         )
 
         return GpuOffer(
@@ -367,7 +367,7 @@ _MATPOOL_PLAN_UNITS = {
 }
 
 
-def _matpool_price_plans(hardware, hourly, context: str) -> list:
+def _matpool_price_plans(item, hourly, context: str) -> list:
     plans = []
     if hourly is not None:
         plans.append(
@@ -380,7 +380,16 @@ def _matpool_price_plans(hardware, hourly, context: str) -> list:
                 "raw": {},
             }
         )
-    items = hardware.get("items")
+    hardware = item.get("hardware") or {}
+    if not isinstance(hardware, dict):
+        raise AdapterError(
+            f"矩池云响应格式异常: {context}.hardware 非法"
+        )
+    # 机器列表把预付费套餐放在顶层 items；机器池接口则放在
+    # hardware.items 内。两处都兼容。
+    items = item.get("items")
+    if items is None:
+        items = hardware.get("items")
     if items is None:
         return plans
     if not isinstance(items, list):

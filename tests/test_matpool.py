@@ -272,7 +272,7 @@ class FilterTests(unittest.TestCase):
 class PricePlanTests(unittest.TestCase):
     def test_prepaid_items(self):
         item = machine(900)
-        item["hardware"]["items"] = [
+        item["items"] = [
             {"paymentType": 5, "prices": [{"type": 1, "priceCent": 1188}]},
             {"paymentType": 3, "prices": [{"type": 1, "priceCent": 7392}]},
             {"paymentType": 1, "prices": [{"type": 1, "priceCent": 27720}]},
@@ -287,3 +287,16 @@ class PricePlanTests(unittest.TestCase):
         self.assertEqual(plans["day"], 11.88)
         self.assertEqual(plans["week"], 73.92)
         self.assertEqual(plans["month"], 277.2)
+
+    def test_hardware_items_fallback(self):
+        item = machine(901)
+        item["hardware"]["items"] = [
+            {"paymentType": 5, "prices": [{"type": 1, "priceCent": 100}]},
+        ]
+        adapter, _ = make_adapter({1: page([item])})
+        offer = adapter.list_machines(min_free=0)[0]
+        plans = {
+            plan["unit"]: plan["price"]
+            for plan in offer.extra["price_plans"]
+        }
+        self.assertEqual(plans["day"], 1.0)

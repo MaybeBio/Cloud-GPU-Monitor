@@ -293,11 +293,11 @@ function detailHtml(o) {
   if (extra.mem_per_gpu != null) pairs.push(["每卡内存", gb(extra.mem_per_gpu)]);
   if (extra.ram_per_gpu_gb != null) pairs.push(["每卡内存", extra.ram_per_gpu_gb + "G"]);
   if (extra.memory_gb != null) pairs.push(["内存", extra.memory_gb + "G"]);
-  if (extra.max_instance_disk_size != null) pairs.push(["系统盘", gb(extra.max_instance_disk_size)]);
-  if (extra.max_data_disk_expand_size != null) pairs.push(["可扩数据盘", gb(extra.max_data_disk_expand_size)]);
+  if (extra.max_instance_disk_size != null) pairs.push(["数据盘", gb(extra.max_instance_disk_size)]);
+  if (extra.max_data_disk_expand_size != null) pairs.push(["可扩容", gb(extra.max_data_disk_expand_size)]);
   if (extra.disk_gb != null) pairs.push(["磁盘", extra.disk_gb + "G"]);
   if (extra.driver_version || extra.driver) pairs.push(["驱动", extra.driver_version || extra.driver]);
-  if (extra.highest_cuda_version || extra.max_cuda) pairs.push(["CUDA", extra.highest_cuda_version || extra.max_cuda]);
+  if (extra.highest_cuda_version || extra.max_cuda) pairs.push(["CUDA", "≤ " + (extra.highest_cuda_version || extra.max_cuda)]);
   if (extra.gpu_toolkit_version) pairs.push(["CUDA", extra.gpu_toolkit_version]);
   if (extra.floating_point_hash_rate) pairs.push(["算力", extra.floating_point_hash_rate]);
   if (extra.gpu_used != null) pairs.push(["已用卡", extra.gpu_used]);

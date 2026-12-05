@@ -21,7 +21,7 @@ TWO_PANE_MIN_WIDTH = 150
 LEFT_PANE_WIDTH = 120
 HEADER_HEIGHT = 4
 TABLE_HEADER_HEIGHT = 2
-FOOTER_HEIGHT = 1
+FOOTER_HEIGHT = 2
 
 
 @dataclass
@@ -245,15 +245,17 @@ def render_screen(
     data_height = table_height(height, state)
 
     if view.help:
-        footer = _footer_line(
-            state, view, rows, data_height
+        footer = _footer_lines(
+            state, view, rows, data_height, width
         )
         body = [
             (line, "help") for line in _help_lines()
         ]
         lines = [
             (text, style) for text, style in header
-        ] + [("", "blank")] + body + [(footer, "footer")]
+        ] + [("", "blank")] + body + [
+            (line, "footer") for line in footer
+        ]
         return _screen(lines, width, height)
 
     two_pane = (
@@ -268,7 +270,7 @@ def render_screen(
     window, start, total = visible_rows(
         rows, view, data_height
     )
-    footer = _footer_line(state, view, rows, data_height)
+    footer = _footer_lines(state, view, rows, data_height, width)
     table = [
         (_table_header(left_width), "table_header"),
         ("─" * min(left_width, 120), "border"),
@@ -330,10 +332,13 @@ def render_screen(
     else:
         body = table
 
+    # 详情可能比表格长；截断到表格高度，保证底部按键栏始终可见。
+    body = body[: data_height + TABLE_HEADER_HEIGHT]
+
     lines = (
         [(text, style) for text, style in header]
         + body
-        + [(footer, "footer")]
+        + [(line, "footer") for line in footer]
         + _error_lines(state)
     )
     selected_line = None
@@ -517,14 +522,14 @@ def _detail_lines(row, width: int) -> list:
     if extra.get("max_instance_disk_size") is not None:
         pairs.append(
             (
-                "系统盘",
+                "数据盘",
                 _gb_from_bytes(extra["max_instance_disk_size"]),
             )
         )
     if extra.get("max_data_disk_expand_size") is not None:
         pairs.append(
             (
-                "可扩盘",
+                "可扩容",
                 _gb_from_bytes(
                     extra["max_data_disk_expand_size"]
                 ),
@@ -545,15 +550,11 @@ def _detail_lines(row, width: int) -> list:
             )
         )
     if extra.get("highest_cuda_version") or extra.get("max_cuda"):
-        pairs.append(
-            (
-                "CUDA",
-                str(
-                    extra.get("highest_cuda_version")
-                    or extra.get("max_cuda")
-                ),
-            )
+        cuda = str(
+            extra.get("highest_cuda_version")
+            or extra.get("max_cuda")
         )
+        pairs.append(("CUDA", f"≤ {cuda}"))
     if extra.get("gpu_toolkit_version"):
         pairs.append(
             ("CUDA", str(extra["gpu_toolkit_version"]))
@@ -703,19 +704,31 @@ def _tag_text(tags) -> str:
     return " / ".join(names)
 
 
-def _footer_line(state, view, rows, data_height) -> str:
+def _footer_lines(state, view, rows, data_height, width=999) -> list:
     snapshot = state.snapshot
     ok = snapshot.targets_ok if snapshot else 0
     total = snapshot.targets_total if snapshot else 0
     errors = len(snapshot.errors) if snapshot else 0
     start = view.scroll + 1 if rows else 0
     end = min(len(rows), view.scroll + data_height)
-    return (
+    status = (
         f" 行 {start}-{end} / {len(rows)}   "
         f"target {ok}/{total}   错误 {errors}   "
-        "↑↓ 选择  Enter/o 打开  / 搜索  s 排序  "
-        "f/t 筛选  p 暂停  ? 帮助  q 退出"
+        f"排序 {view.sort}"
     )
+    if width >= 120:
+        keys = (
+            " ↑↓ 选择  Enter 打开  / 搜索  "
+            "1按量 2包日 3包周 4包月  s 排序  "
+            "f 平台  t target  c 清除  p 暂停  r 刷新  "
+            "? 帮助  q 退出"
+        )
+    else:
+        keys = (
+            " ↑↓ 选择  Enter 打开  / 搜索  1-4 价格排序  "
+            "f/t 筛选  p 暂停  ? 帮助  q 退出"
+        )
+    return [status, keys]
 
 
 def _error_lines(state) -> list:
