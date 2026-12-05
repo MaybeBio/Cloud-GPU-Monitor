@@ -12,6 +12,7 @@ from cloudgpu.dashboard import (
     format_price,
     snapshot_rows,
 )
+from cloudgpu.timefmt import format_cst
 
 
 def desktop_status(state) -> str:
@@ -21,7 +22,7 @@ def desktop_status(state) -> str:
             f"尚未成功刷新  {state.last_error or ''}"
         ).strip()
     text = (
-        f"检查时间 {snapshot.checked_at}  "
+        f"检查时间 {format_cst(snapshot.checked_at)}  "
         f"target {snapshot.targets_ok}/"
         f"{snapshot.targets_total}  "
         f"错误 {len(snapshot.errors)}  "
@@ -95,7 +96,7 @@ def desktop_detail_lines(item, row=None) -> list:
         f"地区: {offer.region or '-'}",
         f"空闲/总量: {format_free(offer.free, offer.total)}",
         f"机器: {offer.machine_id or '-'}",
-        f"最后成功: {status.get('last_success_at') or '-'}",
+        f"最后成功: {format_cst(status.get('last_success_at'))}",
         f"错误次数: {status.get('error_count', 0)}",
     ]
     if status.get("last_error"):

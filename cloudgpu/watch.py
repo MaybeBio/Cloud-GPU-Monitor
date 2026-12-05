@@ -18,6 +18,7 @@ from cloudgpu.errors import (
 )
 from cloudgpu.models import GpuOffer, filter_offers
 from cloudgpu.notify import AlertEvent, Notifier
+from cloudgpu.timefmt import format_cst
 
 
 def _default_warn(message: str) -> None:
@@ -163,7 +164,7 @@ def evaluate_success(
                 AlertEvent(
                     "recovery",
                     f"{platform} {kind} 监控恢复",
-                    f"检查时间 {checked_at}",
+                    f"检查时间 {format_cst(checked_at)}",
                 )
             )
 
@@ -250,14 +251,14 @@ def evaluate_failure(
             AlertEvent(
                 "failure",
                 f"{platform} {kind} 凭据失效",
-                f"查询失败 {error}\n{hint}\n检查时间 {checked_at}",
+                f"查询失败 {error}\n{hint}\n检查时间 {format_cst(checked_at)}",
             )
         ]
     return [
         AlertEvent(
             "failure",
             f"{platform} {kind} 监控失效",
-            f"查询失败 {error}\n检查时间 {checked_at}",
+            f"查询失败 {error}\n检查时间 {format_cst(checked_at)}",
         )
     ]
 
@@ -318,7 +319,7 @@ def _available_body(offer: GpuOffer, checked_at: str) -> str:
     lines = [
         f"空闲 {offer.free} 张",
         f"显存 {memory}",
-        f"检查时间 {offer.checked_at or checked_at}",
+        f"检查时间 {format_cst(offer.checked_at or checked_at)}",
     ]
     if offer.url:
         lines.append(offer.url)

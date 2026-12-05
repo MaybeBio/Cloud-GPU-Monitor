@@ -11,6 +11,7 @@ from cloudgpu.dashboard import (
     format_price,
     snapshot_rows,
 )
+from cloudgpu.timefmt import format_cst
 
 SORTS = (
     "hour-asc", "hour-desc", "day-asc", "day-desc",
@@ -376,7 +377,7 @@ def _header_lines(state, view, config_path):
     ok = snapshot.targets_ok if snapshot else 0
     total = snapshot.targets_total if snapshot else 0
     errors = len(snapshot.errors) if snapshot else 0
-    finished = state.last_finished_at or "-"
+    finished = format_cst(state.last_finished_at)
     if state.paused:
         status, style = "已暂停", "status_stale"
     elif state.stale:
@@ -503,7 +504,7 @@ def _detail_lines(row, width: int) -> list:
             [
                 (
                     "最后成功",
-                    status.get("last_success_at") or "-",
+                    format_cst(status.get("last_success_at")),
                 ),
                 (
                     "错误次数",
@@ -521,7 +522,7 @@ def _detail_lines(row, width: int) -> list:
         pairs.append(
             (
                 "可租至",
-                str(extra["rent_deadline"])[:10],
+                format_cst(extra["rent_deadline"]),
             )
         )
     tags = _tag_text(extra.get("machine_tags"))
@@ -633,10 +634,13 @@ def _detail_lines(row, width: int) -> list:
         ("created_at", "创建时间"),
     ):
         if extra.get(key) is not None:
-            pairs.append((label, str(extra[key])))
+            value = str(extra[key])
+            if key in ("created_at",):
+                value = format_cst(value)
+            pairs.append((label, value))
     updated = extra.get("update_at")
     if updated and not str(updated).startswith("0001-"):
-        pairs.append(("更新时间", str(updated)))
+        pairs.append(("更新时间", format_cst(updated)))
     if extra.get("on_line") is not None:
         online = {
             1: "在线",

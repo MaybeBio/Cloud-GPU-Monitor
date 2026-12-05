@@ -144,14 +144,26 @@
   .empty { padding: 28px 12px; text-align: center; color: var(--muted); }
   tr.selected td { background: #1d334a; }
   tr[data-index] { cursor: pointer; }
-  .detail-panel {
-    margin-top: 14px;
-    border: 1px solid var(--line);
-    border-radius: 10px;
-    background: var(--panel);
-    padding: 12px 14px;
+  .detail-backdrop {
+    position: fixed; inset: 0; z-index: 40;
+    background: rgba(0, 0, 0, .48);
   }
-  .detail-panel h2 { margin: 0 0 8px; font-size: 15px; }
+  .detail-panel {
+    position: fixed; top: 0; right: 0; bottom: 0; z-index: 50;
+    width: min(440px, 94vw); overflow-y: auto;
+    margin: 0; border: 0; border-left: 1px solid var(--line);
+    border-radius: 0; background: var(--panel);
+    padding: 16px 16px 24px;
+    box-shadow: -18px 0 40px rgba(0, 0, 0, .35);
+  }
+  .detail-close {
+    position: sticky; top: 0; float: right;
+    background: var(--panel-2); color: var(--text);
+    border: 1px solid var(--line); border-radius: 7px;
+    padding: 4px 10px; font: inherit; cursor: pointer;
+    margin-bottom: 8px;
+  }
+  .detail-panel h2 { margin: 0 0 8px; font-size: 16px; padding-right: 58px; }
   .detail-panel h3 { margin: 8px 0 4px; font-size: 13px; color: var(--muted); }
   .detail-grid {
     display: grid;
@@ -209,6 +221,7 @@
   }
   @media (max-width: 640px) {
     header, main { padding-left: 14px; padding-right: 14px; }
+    .detail-panel { width: 100vw; }
   }
 </style>
 </head>
@@ -284,7 +297,8 @@
       </tbody>
     </table>
   </div>
-  <div class="detail-panel" id="detail" hidden></div>
+  <div class="detail-backdrop" id="detail-backdrop" hidden></div>
+  <aside class="detail-panel" id="detail" hidden></aside>
   <div class="errors" id="errors"></div>
   <div id="refresh-error"></div>
 </main>
@@ -301,6 +315,17 @@ function esc(value) {
     "&": "&amp;", "<": "&lt;", ">": "&gt;",
     "\"": "&quot;", "'": "&#39;"
   }[c]));
+}
+function localTime(value) {
+  const text = String(value ?? "");
+  if (!text) return "-";
+  if (/^\d{4}-\d{2}-\d{2}$/.test(text)) return text;
+  const d = new Date(text);
+  if (Number.isNaN(d.getTime())) return text;
+  const t = new Date(d.getTime() + 8 * 3600 * 1000);
+  const p = n => String(n).padStart(2, "0");
+  return `${t.getUTCFullYear()}-${p(t.getUTCMonth() + 1)}-${p(t.getUTCDate())} ` +
+    `${p(t.getUTCHours())}:${p(t.getUTCMinutes())}:${p(t.getUTCSeconds())} CST`;
 }
 function price(value) {
   return value === null || value === undefined
@@ -340,12 +365,12 @@ function detailHtml(o) {
   ];
   const health = o.target_status;
   if (health) {
-    pairs.push(["最后成功", health.last_success_at || "-"]);
+    pairs.push(["最后成功", localTime(health.last_success_at)]);
     pairs.push(["错误次数", health.error_count == null ? 0 : health.error_count]);
     pairs.push(["最近错误", health.last_error || "-"]);
   }
   if (extra.machine_alias) pairs.push(["机器别名", extra.machine_alias]);
-  if (extra.rent_deadline) pairs.push(["可租至", String(extra.rent_deadline).slice(0, 10)]);
+  if (extra.rent_deadline) pairs.push(["可租至", localTime(extra.rent_deadline)]);
   if (extra.cpu_name) pairs.push(["CPU", extra.cpu_name]);
   if (extra.cpu_per_gpu != null) pairs.push(["每卡 CPU", extra.cpu_per_gpu + " 核"]);
   if (extra.cpu_core_num != null) pairs.push(["CPU 核数", extra.cpu_core_num + " 核"]);
@@ -375,9 +400,9 @@ function detailHtml(o) {
     pairs.push(["在线状态", online]);
   }
   if (extra.machine_source) pairs.push(["机器来源", extra.machine_source]);
-  if (extra.created_at) pairs.push(["创建时间", String(extra.created_at).slice(0, 19)]);
+  if (extra.created_at) pairs.push(["创建时间", localTime(extra.created_at)]);
   if (extra.update_at && !String(extra.update_at).startsWith("0001-")) {
-    pairs.push(["更新时间", String(extra.update_at).slice(0, 19)]);
+    pairs.push(["更新时间", localTime(extra.update_at)]);
   }
   const base = extra.machine_base_info || {};
   if (base.docker_version) pairs.push(["Docker", base.docker_version]);
@@ -404,6 +429,7 @@ function detailHtml(o) {
     return `<span class="plan"><b>${esc(unit)}</b> ${price(p.price)}${esc(extraText)}</span>`;
   }).join("");
   return `
+    <button type="button" class="detail-close" id="detail-close">关闭</button>
     <h2>${esc(o.gpu_model)} · ${esc(o.target)}</h2>
     ${plans ? `<h3>价格方案</h3><div class="plans">${plans}</div>` : ""}
     <div class="detail-grid">${pairs.map(([k, v]) =>
@@ -642,13 +668,13 @@ function render(data) {
   const stale = document.getElementById("stale-banner");
   if (data.stale) {
     stale.hidden = false;
-    stale.textContent = `数据已过期，最后成功刷新 ${data.last_success_at || "未知"}`;
+    stale.textContent = `数据已过期，最后成功刷新 ${localTime(data.last_success_at)}`;
   } else {
     stale.hidden = true;
   }
 
   document.getElementById("updated").textContent =
-    data.checked_at ? `检查时间 ${data.checked_at}` : "尚无成功快照";
+    data.checked_at ? `检查时间 ${localTime(data.checked_at)}` : "尚无成功快照";
 
   const statuses = (data.target_statuses || []).filter(
     s => s.stale || Number(s.error_count || 0) > 0
@@ -657,7 +683,7 @@ function render(data) {
   healthBox.innerHTML = statuses.length
     ? "<h2>异常 Target</h2><ul>" + statuses.map(s => {
         const parts = [
-          `最后成功 ${s.last_success_at || "-"}`,
+          `最后成功 ${localTime(s.last_success_at)}`,
           `错误次数 ${s.error_count == null ? 0 : s.error_count}`
         ];
         if (s.last_error) parts.push(`最近错误 ${s.last_error}`);
@@ -694,11 +720,14 @@ function render(data) {
       </tr>`).join("");
   }
   const detail = document.getElementById("detail");
+  const backdrop = document.getElementById("detail-backdrop");
   if (selectedIndex >= 0) {
-    detail.hidden = false;
     detail.innerHTML = detailHtml(rows[selectedIndex]);
+    detail.hidden = false;
+    backdrop.hidden = false;
   } else {
     detail.hidden = true;
+    backdrop.hidden = true;
     detail.innerHTML = "";
   }
 
@@ -712,6 +741,13 @@ function render(data) {
   refreshError.innerHTML = data.last_error
     ? `<div class="refresh-error">刷新失败: ${esc(data.last_error)}</div>`
     : "";
+}
+function closeDetail() {
+  selectedKey = null;
+  document.getElementById("detail").hidden = true;
+  document.getElementById("detail-backdrop").hidden = true;
+  document.getElementById("detail").innerHTML = "";
+  if (latest) render(latest);
 }
 function apply() {
   save();
@@ -761,6 +797,13 @@ document.getElementById("offers-body").addEventListener("click", event => {
   if (index < 0 || index >= latestRows.length) return;
   selectedKey = rowKey(latestRows[index]);
   render(latest);
+});
+document.getElementById("detail").addEventListener("click", event => {
+  if (event.target.closest("#detail-close")) closeDetail();
+});
+document.getElementById("detail-backdrop").addEventListener("click", closeDetail);
+document.addEventListener("keydown", event => {
+  if (event.key === "Escape") closeDetail();
 });
 document.getElementById("interval-select").addEventListener("change", () => {
   save();
