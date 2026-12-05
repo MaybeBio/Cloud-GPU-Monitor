@@ -80,6 +80,7 @@ class AutoDLInstance:
     region: Optional[str]
     machine_id: Optional[str]
     raw: dict
+    deadline: Optional[str] = None
 
 
 class AutoDLAdapter:
@@ -96,6 +97,7 @@ class AutoDLAdapter:
         read_only=False,
         purchase=True,
         instances=True,
+        stop=True,
         machine_level=True,
         region=True,
         price=True,
@@ -723,6 +725,35 @@ class AutoDLAdapter:
                 "raw": dict(item),
             },
         )
+
+
+    def power_off(self, instance_uuid: str):
+        if not isinstance(instance_uuid, str) or not instance_uuid:
+            raise ValueError("instance_uuid 不能为空")
+        data = self._call(
+            "POST",
+            "/instance/power_off",
+            {"instance_uuid": instance_uuid},
+        )
+        return data if isinstance(data, dict) else {}
+
+    def power_on(self, instance_uuid: str):
+        if not isinstance(instance_uuid, str) or not instance_uuid:
+            raise ValueError("instance_uuid 不能为空")
+        data = self._call(
+            "POST",
+            "/instance/power_on",
+            {"instance_uuid": instance_uuid},
+        )
+        return data if isinstance(data, dict) else {}
+
+    def wallet_balance(self) -> dict:
+        data = self._call("GET", "/wallet/balance")
+        if not isinstance(data, dict):
+            raise AdapterError(
+                "AutoDL 响应格式异常: wallet/balance 不是对象"
+            )
+        return data
 
     def list_images(self, *, gpu_model: str) -> list:
         if not isinstance(gpu_model, str) or not gpu_model:
@@ -1375,6 +1406,11 @@ def _instance(item, index: int) -> AutoDLInstance:
     gpu_name = item.get("gpu_name")
     region = item.get("region_name") or item.get("region_sign")
     machine_id = item.get("machine_id")
+    deadline = (
+        item.get("deadline")
+        or item.get("deadline_time")
+        or item.get("rent_deadline")
+    )
     count = item.get("req_gpu_amount")
     return AutoDLInstance(
         uuid=uuid,
@@ -1389,6 +1425,11 @@ def _instance(item, index: int) -> AutoDLInstance:
         region=region if isinstance(region, str) else None,
         machine_id=(
             machine_id if isinstance(machine_id, str) else None
+        ),
+        deadline=(
+            str(deadline)
+            if deadline not in (None, "")
+            else None
         ),
         raw=dict(item),
     )
