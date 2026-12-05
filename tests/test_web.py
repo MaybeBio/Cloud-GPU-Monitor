@@ -111,7 +111,7 @@ class WebServerTests(unittest.TestCase):
             "min-free", "max-price", "sort-select",
             "interval-select", "stale-banner", "cards",
             "数据状态", "等待第一次刷新", "detail", "价格方案",
-            "AutoDL 余额", "balance-banner",
+            "AutoDL 余额", "balance-banner", "归一化",
             "包日", "包周", "包月", "数据盘", "可扩容", "≤ ",
             "整机月价", "整机 GPU", "网卡", "渠道",
         ):

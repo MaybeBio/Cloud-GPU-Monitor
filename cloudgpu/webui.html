@@ -121,7 +121,7 @@
     overflow: auto;
     background: var(--panel);
   }
-  table { width: 100%; border-collapse: collapse; min-width: 1080px; }
+  table { width: 100%; border-collapse: collapse; min-width: 1180px; }
   th, td {
     padding: 9px 12px;
     text-align: left;
@@ -139,6 +139,7 @@
   tr:last-child td { border-bottom: 0; }
   td.num { text-align: right; font-variant-numeric: tabular-nums; }
   td.gpu { font-weight: 600; }
+  td.model-family { color: var(--muted); font-size: 12px; }
   td.price { color: var(--accent); }
   .empty { padding: 28px 12px; text-align: center; color: var(--muted); }
   tr.selected td { background: #1d334a; }
@@ -231,7 +232,7 @@
       <div class="multi-menu" id="platform-filter" hidden></div>
     </div>
     <div class="field multi">
-      <label>型号</label>
+      <label>归一化型号</label>
       <button type="button" class="multi-toggle" id="model-toggle">全部型号</button>
       <div class="multi-menu" id="model-filter" hidden></div>
     </div>
@@ -274,12 +275,12 @@
     <table>
       <thead>
         <tr>
-          <th>Target</th><th>平台</th><th>型号</th><th>地区</th>
+          <th>Target</th><th>平台</th><th>型号</th><th>归一化</th><th>地区</th>
           <th>空闲</th><th>按量/时</th><th>包日</th><th>包周</th><th>包月</th><th>显存</th><th>规格/机器</th>
         </tr>
       </thead>
       <tbody id="offers-body">
-        <tr><td colspan="11" class="empty">等待第一次刷新…</td></tr>
+        <tr><td colspan="12" class="empty">等待第一次刷新…</td></tr>
       </tbody>
     </table>
   </div>
@@ -674,13 +675,14 @@ function render(data) {
       ? "没有符合条件的空闲资源"
       : "等待第一次刷新…";
     body.innerHTML =
-      `<tr><td colspan="11" class="empty">${message}</td></tr>`;
+      `<tr><td colspan="12" class="empty">${message}</td></tr>`;
   } else {
     body.innerHTML = rows.map((o, index) => `
       <tr data-index="${index}" class="${index === selectedIndex ? "selected" : ""}">
         <td class="${targetBad(o) ? "target-err" : ""}">${esc(o.target)}${targetBad(o) ? "!" : ""}</td>
         <td>${esc(o.platform)}</td>
         <td class="gpu">${esc(o.gpu_model)}</td>
+        <td class="model-family">${esc(modelFamily(o))}</td>
         <td>${esc(o.region || "-")}</td>
         <td class="num">${esc(freeText(o))}</td>
         <td class="num price">${esc(price(planPrice(o, "hour")))}</td>
