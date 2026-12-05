@@ -497,6 +497,38 @@ class ConfigLoadTests(unittest.TestCase):
         self.assertEqual(grab["reject_review_seconds"], 300.0)
         self.assertEqual(grab["name_prefix"], "grab")
 
+    def test_grab_deadline_normalized_to_utc(self):
+        for value, expected in [
+            ("2026-12-06T00:00:00Z", datetime(2026, 12, 6, tzinfo=timezone.utc)),
+            (
+                "2026-12-06T08:00:00+08:00",
+                datetime(2026, 12, 6, tzinfo=timezone.utc),
+            ),
+        ]:
+            with self.subTest(value=value):
+                data = base_config()
+                data["targets"][2]["grab"] = {
+                    "image": "i",
+                    "max_hourly": 3,
+                    "deadline": value,
+                }
+                with tempfile.TemporaryDirectory() as tmp:
+                    config = load_config(write_config(tmp, data))
+                deadline = config.targets[2].options["grab"]["deadline"]
+                self.assertEqual(deadline, expected)
+                self.assertIs(deadline.tzinfo, timezone.utc)
+
+    def test_grab_rejects_naive_deadline(self):
+        data = base_config()
+        data["targets"][2]["grab"] = {
+            "image": "i",
+            "max_hourly": 3,
+            "deadline": "2026-12-06T00:00:00",
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(ConfigError):
+                load_config(write_config(tmp, data))
+
     def test_grab_defaults(self):
         data = base_config()
         data["targets"][2]["grab"] = {"image": "i", "max_hourly": 3}

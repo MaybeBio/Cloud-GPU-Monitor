@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
@@ -433,11 +433,14 @@ def _parse_deadline(value, field: str) -> datetime:
     if not isinstance(value, str) or not value.strip():
         raise ConfigError(f"{field} 必须是 ISO8601 字符串")
     try:
-        return datetime.fromisoformat(value.replace("Z", "+00:00"))
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
     except ValueError:
         raise ConfigError(
             f"{field} 不是合法的 ISO8601 时间"
         ) from None
+    if parsed.tzinfo is None:
+        raise ConfigError(f"{field} 必须带时区（建议 UTC）")
+    return parsed.astimezone(timezone.utc)
 
 
 def _number(value, field: str, minimum: float) -> float:
