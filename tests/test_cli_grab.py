@@ -11,6 +11,7 @@ from cloudgpu import grab as grab_module
 from cloudgpu.adapters.autodl import AutoDLImage, AutoDLQuote
 from cloudgpu.cli import main
 from cloudgpu.grab_store import GrabRun, GrabStore
+from cloudgpu.lock import FileLock
 from cloudgpu.models import AdapterCapabilities, GpuOffer
 from cloudgpu.orders import OrderStore
 
@@ -336,11 +337,11 @@ class GrabCliTests(unittest.TestCase):
             self.args("reset"), fake, self.env
         )
         self.assertEqual(code, 4)
-        self.assertIn("未解决订单", err)
+        self.assertIn("关联订单", err)
         self.assertIsNotNone(GrabStore(self.grab_db).load("a"))
         self.assertEqual(len(OrderStore(self.db).all()), 1)
 
-    def test_grab_reset_clears_without_blocking_keeps_orders(self):
+    def test_grab_reset_refuses_created_order(self):
         fake = self.make(
             machine_config(
                 grab={"image": "base:img", "max_hourly": 5}
@@ -374,12 +375,78 @@ class GrabCliTests(unittest.TestCase):
                 updated_at="2026-12-05T00:00:00Z",
             )
         )
+        code, _, err = run_cli(
+            self.args("reset"), fake, self.env
+        )
+        self.assertEqual(code, 4)
+        self.assertIn("关联订单", err)
+        self.assertIsNotNone(GrabStore(self.grab_db).load("a"))
+        self.assertEqual(len(OrderStore(self.db).all()), 1)
+
+    def test_grab_reset_refuses_when_lock_held(self):
+        fake = self.make(
+            machine_config(
+                grab={"image": "base:img", "max_hourly": 5}
+            )
+        )
+        lock = self.dir / "grab.lock"
+        self.env["CLOUDGPU_GRAB_LOCK"] = str(lock)
+        GrabStore(self.grab_db).save(
+            GrabRun(
+                target="a",
+                phase="submitting",
+                instance_name="grab-x",
+                order_id=None,
+                image_id="base:img",
+                count=1,
+                max_hourly=5.0,
+                attempts=1,
+                consecutive_errors=0,
+                last_machine="m-1",
+                last_price=4.2,
+                message="",
+                created_at="2026-12-05T00:00:00Z",
+                updated_at="2026-12-05T00:00:00Z",
+            )
+        )
+        with FileLock(lock):
+            code, _, err = run_cli(
+                self.args("reset"), fake, self.env
+            )
+        self.assertEqual(code, 4)
+        self.assertIn("另一个监控进程", err)
+        self.assertIsNotNone(GrabStore(self.grab_db).load("a"))
+
+    def test_grab_reset_clears_when_no_matching_order(self):
+        fake = self.make(
+            machine_config(
+                grab={"image": "base:img", "max_hourly": 5}
+            )
+        )
+        GrabStore(self.grab_db).save(
+            GrabRun(
+                target="a",
+                phase="review",
+                instance_name="grab-x",
+                order_id=None,
+                image_id="base:img",
+                count=1,
+                max_hourly=5.0,
+                attempts=1,
+                consecutive_errors=0,
+                last_machine="m-1",
+                last_price=4.2,
+                message="",
+                created_at="2026-12-05T00:00:00Z",
+                updated_at="2026-12-05T00:00:00Z",
+            )
+        )
         code, _, _ = run_cli(
             self.args("reset"), fake, self.env
         )
         self.assertEqual(code, 0)
         self.assertIsNone(GrabStore(self.grab_db).load("a"))
-        self.assertEqual(len(OrderStore(self.db).all()), 1)
+        self.assertEqual(OrderStore(self.db).all(), [])
 
 
 if __name__ == "__main__":

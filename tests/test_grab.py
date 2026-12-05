@@ -905,6 +905,68 @@ class ExecuteModeTests(unittest.TestCase):
         self.assertEqual(orders.all(), [])
         self.assertEqual(store.load("a").phase, "review")
 
+    def _resume_run(self, store, phase="submitting"):
+        store.save(
+            GrabRun(
+                target="a",
+                phase=phase,
+                instance_name="grab-x",
+                order_id=None,
+                image_id="base:img",
+                count=1,
+                max_hourly=5.0,
+                attempts=1,
+                consecutive_errors=0,
+                last_machine="m-1",
+                last_price=4.2,
+                message="",
+                created_at="2026-12-05T00:00:00Z",
+                updated_at="2026-12-05T00:00:00Z",
+            )
+        )
+
+    def test_resume_auth_failure_pauses(self):
+        store = self.grab_store()
+        self._resume_run(store)
+
+        def fail(*, name=""):
+            raise AuthFailedError("auth")
+
+        adapter = FakeAdapter()
+        adapter.list_instances = fail
+        orders = self.order_store()
+        code = self.execute(
+            adapter,
+            orders,
+            store,
+            self.options(max_attempts=1),
+            max_cycles=2,
+        )
+        self.assertEqual(code, 5)
+        self.assertEqual(adapter.write_calls, [])
+        self.assertEqual(store.load("a").phase, "paused")
+
+    def test_resume_adapter_failure_pauses(self):
+        store = self.grab_store()
+        self._resume_run(store)
+
+        def fail(*, name=""):
+            raise OrderUncertainError("broken")
+
+        adapter = FakeAdapter()
+        adapter.list_instances = fail
+        orders = self.order_store()
+        code = self.execute(
+            adapter,
+            orders,
+            store,
+            self.options(max_attempts=1),
+            max_cycles=2,
+        )
+        self.assertEqual(code, 3)
+        self.assertEqual(adapter.write_calls, [])
+        self.assertEqual(store.load("a").phase, "paused")
+
     def test_execute_lock_contention_returns_four(self):
         adapter = FakeAdapter()
         orders = self.order_store()

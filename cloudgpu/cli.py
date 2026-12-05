@@ -2137,36 +2137,53 @@ def _run_grab(args, *, adapter=None, env=None) -> int:
 
 
 def _run_grab_reset(target, *, env=None) -> int:
-    """清理抢卡状态，但有未解决订单时拒绝，且绝不删除订单记录。"""
+    """清理抢卡状态；只要存在关联订单就拒绝，且绝不删除订单记录。"""
     env = os.environ if env is None else env
-    grab_store = GrabStore(env.get("CLOUDGPU_GRAB_DB"))
-    order_store = OrderStore(env.get("CLOUDGPU_ORDERS_DB"))
-    run = grab_store.load(target)
-    if run is None:
-        print(f"target {target} 没有抢卡状态")
-        return 0
-
-    blocking = [
-        row
-        for row in order_store.blocking()
-        if (run.order_id is not None and row["id"] == run.order_id)
-        or (
-            run.instance_name is not None
-            and row["instance_name"] == run.instance_name
-        )
-    ]
-    if blocking:
-        ids = ", ".join(str(row["id"]) for row in blocking)
-        print(
-            f"错误: 存在未解决订单 {ids}，不能重置；"
-            "请先运行 autodl orders --reconcile",
-            file=sys.stderr,
-        )
+    lock_path = env.get("CLOUDGPU_GRAB_LOCK")
+    if lock_path:
+        lock_path = Path(lock_path).expanduser()
+    else:
+        lock_path = Path("~/.cloudgpu/grab.lock").expanduser()
+    lock = FileLock(lock_path)
+    try:
+        lock.acquire()
+    except LockError as exc:
+        print(f"错误: {exc}", file=sys.stderr)
         return 4
+    try:
+        grab_store = GrabStore(env.get("CLOUDGPU_GRAB_DB"))
+        order_store = OrderStore(env.get("CLOUDGPU_ORDERS_DB"))
+        run = grab_store.load(target)
+        if run is None:
+            print(f"target {target} 没有抢卡状态")
+            return 0
 
-    grab_store.delete(target)
-    print(f"已清理 target {target} 的抢卡状态")
-    return 0
+        matches = [
+            row
+            for row in order_store.all()
+            if (
+                run.order_id is not None
+                and row["id"] == run.order_id
+            )
+            or (
+                run.instance_name is not None
+                and row["instance_name"] == run.instance_name
+            )
+        ]
+        if matches:
+            ids = ", ".join(str(row["id"]) for row in matches)
+            print(
+                f"错误: 存在关联订单 {ids}，不能重置抢卡状态；"
+                "订单记录不会被删除",
+                file=sys.stderr,
+            )
+            return 4
+
+        grab_store.delete(target)
+        print(f"已清理 target {target} 的抢卡状态")
+        return 0
+    finally:
+        lock.release()
 
 
 def _print_grab_plan(plan, options) -> None:

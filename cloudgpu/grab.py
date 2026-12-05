@@ -570,16 +570,31 @@ def resume_from_ledger(
     order_id = getattr(run, "order_id", None)
     instance_name = getattr(run, "instance_name", None)
 
-    order = order_store.get(order_id) if order_id else None
-    if order is None and instance_name:
-        order = next(
-            (
-                row
-                for row in order_store.all()
-                if row["instance_name"] == instance_name
-            ),
-            None,
+    order = None
+    try:
+        order = order_store.get(order_id) if order_id else None
+        if order is None and instance_name:
+            order = next(
+                (
+                    row
+                    for row in order_store.all()
+                    if row["instance_name"] == instance_name
+                ),
+                None,
+            )
+    except Exception as exc:
+        _replace_run_phase(
+            run,
+            grab_store,
+            "paused",
+            f"读取订单台账失败: {exc}",
+            clock,
         )
+        print(
+            f"错误: 读取订单台账失败: {exc}",
+            file=sys.stderr,
+        )
+        return 3
 
     if order is not None:
         status = order["status"]
@@ -626,7 +641,41 @@ def resume_from_ledger(
         )
         return 4
 
-    rows = adapter.list_instances(name=instance_name)
+    try:
+        rows = adapter.list_instances(name=instance_name)
+    except AuthFailedError as exc:
+        _replace_run_phase(
+            run,
+            grab_store,
+            "paused",
+            f"按实例名核对时鉴权失败: {exc}",
+            clock,
+            instance_name=instance_name,
+        )
+        print(f"错误: {exc}", file=sys.stderr)
+        return 5
+    except AdapterError as exc:
+        _replace_run_phase(
+            run,
+            grab_store,
+            "paused",
+            f"按实例名核对失败: {exc}",
+            clock,
+            instance_name=instance_name,
+        )
+        print(f"错误: {exc}", file=sys.stderr)
+        return 3
+    except Exception as exc:
+        _replace_run_phase(
+            run,
+            grab_store,
+            "paused",
+            f"按实例名核对失败: {exc}",
+            clock,
+            instance_name=instance_name,
+        )
+        print(f"错误: {exc}", file=sys.stderr)
+        return 3
     match = next(
         (
             row
