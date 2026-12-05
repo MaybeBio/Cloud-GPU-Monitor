@@ -32,29 +32,71 @@ class BrokenWatchJob:
         raise self.error
 
 
+def _gpu_tuple(value) -> tuple:
+    if value is None:
+        return ()
+    if isinstance(value, str):
+        return (value,) if value else ()
+    return tuple(value)
+
+
+def _fetch_by_models(models, fetch):
+    """按型号扇出；没有配置型号时保持一次无型号查询。"""
+    if not models:
+        return fetch(None)
+    rows = []
+    for model in models:
+        rows.extend(fetch(model))
+    return rows
+
+
+def _matching_model_names(
+    adapter, patterns, *, kind=None, label
+):
+    if not patterns:
+        return None
+    models = (
+        adapter.list_models(kind=kind)
+        if kind is not None
+        else adapter.list_models()
+    )
+    names = []
+    for item in models:
+        name = item["name"]
+        if any(
+            pattern.casefold() in name.casefold()
+            for pattern in patterns
+        ) and name not in names:
+            names.append(name)
+    if not names:
+        raise ValueError(
+            f"{label}型号不存在: " + ", ".join(patterns)
+        )
+    return names
+
+
 def _target_shape(target) -> tuple:
     options = target.options
     platform = target.platform
     machine = tuple(options.get("machine", ()))
+    gpu = _gpu_tuple(options.get("gpu"))
     if platform == "mornai":
         kind = options.get("kind", "cloud")
         kinds = (
             ("cloud", "container") if kind == "both" else (kind,)
         )
-        gpu = tuple(options.get("gpu", ()))
     elif platform == "autodl":
         scope = options.get("scope", "region")
         kinds = ("machine",) if scope == "machine" else ("region",)
-        gpu = tuple(options.get("gpu", ()))
+    elif platform == "gongji":
+        kinds = ("region",)
+    elif platform == "gpugeek":
+        kind = options.get("kind", "cloud")
+        kinds = (
+            ("cloud", "bms") if kind == "both" else (kind,)
+        )
     else:
-        if platform == "gongji":
-            kinds = ("region",)
-        elif platform == "gpugeek":
-            kinds = ("cloud",)
-        else:
-            kinds = ("machine",)
-        gpu_value = options.get("gpu")
-        gpu = (gpu_value,) if gpu_value else ()
+        kinds = ("machine",)
     return kinds, gpu, options.get("min_free", 1), machine
 
 
@@ -224,7 +266,7 @@ def _mornai_job(target, adapter, notifier) -> WatchJob:
     kinds = (
         ("cloud", "container") if kind == "both" else (kind,)
     )
-    gpu = tuple(options.get("gpu", ()))
+    gpu = _gpu_tuple(options.get("gpu"))
     return WatchJob(
         name=target.name,
         platform="mornai",
@@ -245,7 +287,7 @@ def _autodl_job(target, adapter, notifier, token_file) -> WatchJob:
 
     if scope == "region":
         regions = tuple(options.get("regions", ()))
-        gpu = tuple(options.get("gpu", ()))
+        gpu = _gpu_tuple(options.get("gpu"))
         reset_prefixes = _autodl_region_prefixes(adapter, regions)
         return WatchJob(
             name=target.name,
@@ -265,17 +307,20 @@ def _autodl_job(target, adapter, notifier, token_file) -> WatchJob:
         )
 
     regions = tuple(options.get("regions", ()))
-    gpu = tuple(options.get("gpu", ()))
-    if len(regions) != 1 or len(gpu) != 1:
+    gpu = _gpu_tuple(options.get("gpu"))
+    if len(regions) != 1 or not gpu:
         raise ValueError(
-            f"{target.name} 机器级需要恰好一个地区和一个型号"
+            f"{target.name} 机器级需要恰好一个地区和至少一个型号"
         )
     region = regions[0]
-    model = gpu[0]
-
-    models = adapter.list_models()
-    if model not in {item.name for item in models}:
-        raise ValueError(f"AutoDL 型号不存在: {model}")
+    model_names = [item.name for item in adapter.list_models()]
+    missing = [
+        model for model in gpu if model not in model_names
+    ]
+    if missing:
+        raise ValueError(
+            "AutoDL 型号不存在: " + ", ".join(missing)
+        )
 
     known_regions = adapter.list_regions()
     matches = [
@@ -287,21 +332,26 @@ def _autodl_job(target, adapter, notifier, token_file) -> WatchJob:
     if not matches:
         raise ValueError(f"未找到匹配地区: {region}")
 
+    region_name = matches[0].region_name
     return WatchJob(
         name=target.name,
         platform="autodl",
         kinds=("machine",),
-        gpu_patterns=(model,),
+        gpu_patterns=gpu,
         min_free=min_free,
         machine_ids=tuple(options.get("machine", ())),
-        fetch_offers=lambda kind: adapter.list_machines(
-            region=region,
-            gpu_model=model,
-            min_idle=min_free,
-            **_autodl_machine_filters(options),
+        fetch_offers=lambda kind: _fetch_by_models(
+            gpu,
+            lambda model: adapter.list_machines(
+                region=region,
+                gpu_model=model,
+                min_idle=min_free,
+                **_autodl_machine_filters(options),
+            ),
         ),
-        reset_prefixes=(
-            f"autodl|machine|{matches[0].region_name}|{model}|",
+        reset_prefixes=tuple(
+            f"autodl|machine|{region_name}|{model}|"
+            for model in gpu
         ),
         credential_hint=hint,
         notifier=notifier,
@@ -351,7 +401,7 @@ def _autodl_region_prefixes(adapter, regions) -> tuple:
 
 def _gongji_job(target, adapter, notifier, token_file) -> WatchJob:
     options = target.options
-    gpu = options.get("gpu")
+    gpu = _gpu_tuple(options.get("gpu"))
     region = options.get("region")
     min_free = options["min_free"]
     reset_prefixes = _gongji_prefixes(adapter, gpu, region)
@@ -360,16 +410,19 @@ def _gongji_job(target, adapter, notifier, token_file) -> WatchJob:
         name=target.name,
         platform="gongji",
         kinds=("region",),
-        gpu_patterns=(gpu,) if gpu else (),
+        gpu_patterns=gpu,
         min_free=min_free,
         machine_ids=tuple(options.get("machine", ())),
-        fetch_offers=lambda kind: adapter.list_resources(
-            gpu_model=gpu,
-            region=region,
-            min_free=min_free,
-            max_price=options.get("max_price"),
-            min_vram_gb=options.get("min_vram"),
-            min_ram_gb=options.get("min_ram"),
+        fetch_offers=lambda kind: _fetch_by_models(
+            gpu,
+            lambda model: adapter.list_resources(
+                gpu_model=model,
+                region=region,
+                min_free=min_free,
+                max_price=options.get("max_price"),
+                min_vram_gb=options.get("min_vram"),
+                min_ram_gb=options.get("min_ram"),
+            ),
         ),
         reset_prefixes=reset_prefixes,
         credential_hint=_credential_hint(
@@ -394,16 +447,9 @@ def _gongji_prefixes(adapter, gpu, region) -> tuple:
         if not region_names:
             raise ValueError(f"共绩地区不存在: {region}")
 
-    model_names = None
-    if gpu:
-        models = adapter.list_models()
-        model_names = [
-            item["name"]
-            for item in models
-            if gpu.casefold() in item["name"].casefold()
-        ]
-        if not model_names:
-            raise ValueError(f"共绩型号不存在: {gpu}")
+    model_names = _matching_model_names(
+        adapter, gpu, label="共绩"
+    )
 
     if region_names is not None and model_names is None:
         return tuple(
@@ -426,7 +472,7 @@ def _gongji_prefixes(adapter, gpu, region) -> tuple:
 
 def _matpool_job(target, adapter, notifier) -> WatchJob:
     options = target.options
-    gpu = options.get("gpu")
+    gpu = _gpu_tuple(options.get("gpu"))
     region = options.get("region")
     min_free = options["min_free"]
     reset_prefixes = _matpool_prefixes(adapter, gpu, region)
@@ -435,16 +481,19 @@ def _matpool_job(target, adapter, notifier) -> WatchJob:
         name=target.name,
         platform="matpool",
         kinds=("machine",),
-        gpu_patterns=(gpu,) if gpu else (),
+        gpu_patterns=gpu,
         min_free=min_free,
         machine_ids=tuple(options.get("machine", ())),
-        fetch_offers=lambda kind: adapter.list_machines(
-            gpu_model=gpu,
-            region=region,
-            min_free=min_free,
-            max_price=options.get("max_price"),
-            min_vram_gb=options.get("min_vram"),
-            min_ram_gb=options.get("min_ram"),
+        fetch_offers=lambda kind: _fetch_by_models(
+            gpu,
+            lambda model: adapter.list_machines(
+                gpu_model=model,
+                region=region,
+                min_free=min_free,
+                max_price=options.get("max_price"),
+                min_vram_gb=options.get("min_vram"),
+                min_ram_gb=options.get("min_ram"),
+            ),
         ),
         reset_prefixes=reset_prefixes,
         notifier=notifier,
@@ -466,16 +515,9 @@ def _matpool_prefixes(adapter, gpu, region) -> tuple:
         if not region_names:
             raise ValueError(f"矩池云地区不存在: {region}")
 
-    model_names = None
-    if gpu:
-        models = adapter.list_models()
-        model_names = [
-            item["name"]
-            for item in models
-            if gpu.casefold() in item["name"].casefold()
-        ]
-        if not model_names:
-            raise ValueError(f"矩池云型号不存在: {gpu}")
+    model_names = _matching_model_names(
+        adapter, gpu, label="矩池云"
+    )
 
     if region_names is not None and model_names is None:
         return tuple(
@@ -498,38 +540,100 @@ def _matpool_prefixes(adapter, gpu, region) -> tuple:
 
 def _gpugeek_job(target, adapter, notifier) -> WatchJob:
     options = target.options
-    gpu = options.get("gpu")
+    gpu = _gpu_tuple(options.get("gpu"))
     region = options.get("region")
     min_free = options["min_free"]
-    reset_prefixes = _gpugeek_prefixes(adapter, gpu, region)
+    kind = options.get("kind", "cloud")
+    kinds = (
+        ("cloud", "bms") if kind == "both" else (kind,)
+    )
+    reset_prefixes = _gpugeek_prefixes(
+        adapter, gpu, region, kinds
+    )
 
     return WatchJob(
         name=target.name,
         platform="gpugeek",
-        kinds=("cloud",),
-        gpu_patterns=(gpu,) if gpu else (),
+        kinds=kinds,
+        gpu_patterns=gpu,
         min_free=min_free,
         machine_ids=tuple(options.get("machine", ())),
-        fetch_offers=lambda kind: adapter.list_offers(
-            gpu_model=gpu,
-            region=region,
-            min_free=min_free,
-            max_price=options.get("max_price"),
-            min_vram_gb=options.get("min_vram"),
-            min_ram_gb=options.get("min_ram"),
+        fetch_offers=lambda offer_kind: _gpugeek_fetch(
+            adapter,
+            offer_kind,
+            gpu,
+            region,
+            min_free,
+            options,
         ),
         reset_prefixes=reset_prefixes,
         notifier=notifier,
     )
 
 
-def _gpugeek_prefixes(adapter, gpu, region) -> tuple:
-    if not gpu and not region:
-        return ("gpugeek|cloud|",)
+def _gpugeek_fetch(
+    adapter, kind, gpu, region, min_free, options
+):
+    if kind == "bms":
+        return _fetch_by_models(
+            gpu,
+            lambda model: adapter.list_bms_offers(
+                gpu_model=model,
+                region=region,
+                min_available=min_free,
+                max_price=options.get("max_price"),
+                min_vram_gb=options.get("min_vram"),
+                min_ram_gb=options.get("min_ram"),
+            ),
+        )
+    return _fetch_by_models(
+        gpu,
+        lambda model: adapter.list_offers(
+            gpu_model=model,
+            region=region,
+            min_free=min_free,
+            max_price=options.get("max_price"),
+            min_vram_gb=options.get("min_vram"),
+            min_ram_gb=options.get("min_ram"),
+        ),
+    )
 
-    offers = adapter.list_offers(min_free=0)
+
+def _gpugeek_prefixes(adapter, gpu, region, kinds) -> tuple:
+    prefixes = []
+    for kind in kinds:
+        try:
+            prefixes.extend(
+                _gpugeek_kind_prefixes(
+                    adapter, gpu, region, kind
+                )
+            )
+        except ValueError:
+            if len(kinds) == 1:
+                raise
+            # 型号/地区只存在于另一个市场时，不能把整个
+            # target 变成坏 job；该市场用宽前缀，告警仍由
+            # gpu_patterns/region 过滤。
+            prefixes.append(f"gpugeek|{kind}|")
+    return tuple(dict.fromkeys(prefixes))
+
+
+def _gpugeek_kind_prefixes(
+    adapter, gpu, region, kind
+) -> tuple:
+    if not gpu and not region:
+        return (f"gpugeek|{kind}|",)
+
+    if kind == "bms":
+        offers = adapter.list_bms_offers(min_available=0)
+    else:
+        offers = adapter.list_offers(min_free=0)
     if not offers:
-        return _gpugeek_catalog_prefixes(adapter, gpu, region)
+        if kind == "cloud":
+            return _gpugeek_cloud_catalog_prefixes(
+                adapter, gpu, region
+            )
+        return (f"gpugeek|{kind}|",)
 
     region_names = None
     if region:
@@ -549,15 +653,21 @@ def _gpugeek_prefixes(adapter, gpu, region) -> tuple:
             {
                 offer.gpu_model
                 for offer in offers
-                if gpu.casefold() in offer.gpu_model.casefold()
+                if any(
+                    pattern.casefold()
+                    in offer.gpu_model.casefold()
+                    for pattern in gpu
+                )
             }
         )
         if not model_names:
-            raise ValueError(f"GPUGeek 型号不存在: {gpu}")
+            raise ValueError(
+                "GPUGeek 型号不存在: " + ", ".join(gpu)
+            )
 
     if region_names is not None and model_names is None:
         return tuple(
-            f"gpugeek|cloud|{name}|"
+            f"gpugeek|{kind}|{name}|"
             for name in region_names
         )
 
@@ -573,7 +683,7 @@ def _gpugeek_prefixes(adapter, gpu, region) -> tuple:
             raise ValueError("GPUGeek 没有可用地区")
 
     return tuple(
-        f"gpugeek|cloud|{region_name}|{model}|"
+        f"gpugeek|{kind}|{region_name}|{model}|"
         for region_name in region_names
         for model in model_names
     )
@@ -589,7 +699,7 @@ def _gpugeek_region_matches(offer, pattern: str) -> bool:
     return pattern.casefold() in haystack
 
 
-def _gpugeek_catalog_prefixes(adapter, gpu, region) -> tuple:
+def _gpugeek_cloud_catalog_prefixes(adapter, gpu, region) -> tuple:
     region_names = None
     if region:
         regions = adapter.list_regions()
@@ -601,16 +711,9 @@ def _gpugeek_catalog_prefixes(adapter, gpu, region) -> tuple:
         if not region_names:
             raise ValueError(f"GPUGeek 地区不存在: {region}")
 
-    model_names = None
-    if gpu:
-        models = adapter.list_models()
-        model_names = [
-            item["name"]
-            for item in models
-            if gpu.casefold() in item["name"].casefold()
-        ]
-        if not model_names:
-            raise ValueError(f"GPUGeek 型号不存在: {gpu}")
+    model_names = _matching_model_names(
+        adapter, gpu, kind="cloud", label="GPUGeek"
+    )
 
     if region_names is not None and model_names is None:
         return tuple(
@@ -633,7 +736,7 @@ def _gpugeek_catalog_prefixes(adapter, gpu, region) -> tuple:
 
 def _gpushare_job(target, adapter, notifier, token_file) -> WatchJob:
     options = target.options
-    gpu = options.get("gpu")
+    gpu = _gpu_tuple(options.get("gpu"))
     region = options.get("region")
     min_free = options["min_free"]
     reset_prefixes = _gpushare_prefixes(adapter, gpu, region)
@@ -642,17 +745,20 @@ def _gpushare_job(target, adapter, notifier, token_file) -> WatchJob:
         name=target.name,
         platform="gpushare",
         kinds=("machine",),
-        gpu_patterns=(gpu,) if gpu else (),
+        gpu_patterns=gpu,
         min_free=min_free,
         machine_ids=tuple(options.get("machine", ())),
-        fetch_offers=lambda kind: adapter.list_machines(
-            gpu_model=gpu,
-            region=region,
-            min_free=min_free,
-            max_price=options.get("max_price"),
-            min_vram_gb=options.get("min_vram"),
-            min_ram_gb=options.get("min_ram"),
-            min_cuda=options.get("min_cuda"),
+        fetch_offers=lambda kind: _fetch_by_models(
+            gpu,
+            lambda model: adapter.list_machines(
+                gpu_model=model,
+                region=region,
+                min_free=min_free,
+                max_price=options.get("max_price"),
+                min_vram_gb=options.get("min_vram"),
+                min_ram_gb=options.get("min_ram"),
+                min_cuda=options.get("min_cuda"),
+            ),
         ),
         reset_prefixes=reset_prefixes,
         credential_hint=_credential_hint(
@@ -677,16 +783,9 @@ def _gpushare_prefixes(adapter, gpu, region) -> tuple:
         if not region_names:
             raise ValueError(f"恒源云地区不存在: {region}")
 
-    model_names = None
-    if gpu:
-        models = adapter.list_models()
-        model_names = [
-            item["name"]
-            for item in models
-            if gpu.casefold() in item["name"].casefold()
-        ]
-        if not model_names:
-            raise ValueError(f"恒源云型号不存在: {gpu}")
+    model_names = _matching_model_names(
+        adapter, gpu, label="恒源云"
+    )
 
     if region_names is not None and model_names is None:
         return tuple(

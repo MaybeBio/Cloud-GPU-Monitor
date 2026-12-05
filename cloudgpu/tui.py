@@ -566,6 +566,23 @@ def _detail_lines(row, width: int) -> list:
         )
     if extra.get("disk_gb") is not None:
         pairs.append(("磁盘", f"{extra['disk_gb']}G"))
+    if extra.get("price_per_month") is not None:
+        pairs.append(
+            (
+                "整机月价",
+                format_price(extra["price_per_month"]),
+            )
+        )
+    if extra.get("gpu_num") is not None:
+        pairs.append(("整机 GPU", f"{extra['gpu_num']} 张"))
+    if extra.get("disk"):
+        pairs.append(("磁盘", str(extra["disk"])))
+    if extra.get("nic"):
+        pairs.append(("网卡", str(extra["nic"])))
+    if extra.get("channel"):
+        pairs.append(("渠道", str(extra["channel"])))
+    if extra.get("label_name"):
+        pairs.append(("规格", str(extra["label_name"])))
     if extra.get("disk_type"):
         pairs.append(("磁盘类型", str(extra["disk_type"])))
     if extra.get("driver_version") or extra.get("driver"):

@@ -110,6 +110,7 @@ class WebServerTests(unittest.TestCase):
             "interval-select", "stale-banner", "cards",
             "数据状态", "等待第一次刷新", "detail", "价格方案",
             "包日", "包周", "包月", "数据盘", "可扩容", "≤ ",
+            "整机月价", "整机 GPU", "网卡", "渠道",
         ):
             self.assertIn(element, text)
 

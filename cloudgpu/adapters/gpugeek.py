@@ -162,6 +162,87 @@ class GPUGeekAdapter:
         )
         return rows
 
+    def list_bms_offers(
+        self,
+        *,
+        gpu_model=None,
+        region=None,
+        min_available: int = 1,
+        max_price=None,
+        min_vram_gb=None,
+        min_ram_gb=None,
+        page_size: int = 100,
+        max_pages: int = 20,
+    ) -> list:
+        """BMS 整机月租库存，映射为统一 GpuOffer。"""
+        rows = self.list_bms(
+            gpu_model=gpu_model,
+            region=region,
+            min_available=min_available,
+            max_price=max_price,
+            min_vram_gb=min_vram_gb,
+            min_ram_gb=min_ram_gb,
+            page_size=page_size,
+            max_pages=max_pages,
+        )
+        checked_at = _format_time(self._clock())
+        offers = []
+        for row in rows:
+            monthly = row["price_per_month"]
+            plans = []
+            if monthly is not None:
+                plans.append(
+                    {
+                        "unit": "month",
+                        "price": round(monthly, 2),
+                        "original": round(monthly, 2),
+                        "member": None,
+                        "scope": "machine",
+                        "raw": {},
+                    }
+                )
+            vram = row["vram_gb"]
+            machine_id = (
+                f"bms:{row['dc_id']}:"
+                f"{row['label_name'] or row['gpu_name']}:"
+                f"{row['disk'] or ''}"
+            )
+            offers.append(
+                GpuOffer(
+                    platform=self.platform,
+                    service_kind="bms",
+                    gpu_model=row["gpu_name"],
+                    display_name=row["gpu_name"],
+                    description=row["cpu_name"] or "",
+                    gpu_memory_gb=(
+                        round(vram) if vram is not None else None
+                    ),
+                    free=row["available"],
+                    total=None,
+                    region=row["region"],
+                    machine_id=machine_id,
+                    price_per_hour=None,
+                    charge_type="monthly",
+                    url=self.MARKET_URL,
+                    checked_at=checked_at,
+                    extra={
+                        "price_per_month": monthly,
+                        "gpu_num": row["gpu_num"],
+                        "cpu_name": row["cpu_name"],
+                        "cpu_cores": row["cpu_cores"],
+                        "memory_gb": row["memory_gb"],
+                        "disk": row["disk"],
+                        "nic": row["nic"],
+                        "channel": row["channel"],
+                        "label_name": row["label_name"],
+                        "dc_id": row["dc_id"],
+                        "price_plans": plans,
+                        "raw": row["raw"],
+                    },
+                )
+            )
+        return offers
+
     def list_models(self, *, kind: str = "cloud") -> list:
         if kind not in ("cloud", "bms"):
             raise ValueError(f"未知 GPUGeek 市场类型: {kind}")

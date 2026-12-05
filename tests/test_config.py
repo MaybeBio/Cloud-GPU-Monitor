@@ -83,7 +83,7 @@ class ConfigLoadTests(unittest.TestCase):
             config.targets[2].options["regions"], ("北京B区",)
         )
         self.assertEqual(
-            config.targets[3].options["gpu"], "4090"
+            config.targets[3].options["gpu"], ("4090",)
         )
         self.assertEqual(config.targets[3].options["max_price"], 3.0)
 
@@ -179,8 +179,11 @@ class ConfigLoadTests(unittest.TestCase):
         data = base_config()
         data["targets"][2]["gpu"] = ["RTX 4090D", "RTX 5090"]
         with tempfile.TemporaryDirectory() as tmp:
-            with self.assertRaises(ConfigError):
-                load_config(write_config(tmp, data))
+            config = load_config(write_config(tmp, data))
+        self.assertEqual(
+            config.targets[2].options["gpu"],
+            ("RTX 4090D", "RTX 5090"),
+        )
 
     def test_gpushare_validation(self):
         data = base_config()
@@ -198,8 +201,10 @@ class ConfigLoadTests(unittest.TestCase):
         data = base_config()
         data["targets"][3]["gpu"] = ["4090", "A100"]
         with tempfile.TemporaryDirectory() as tmp:
-            with self.assertRaises(ConfigError):
-                load_config(write_config(tmp, data))
+            config = load_config(write_config(tmp, data))
+        self.assertEqual(
+            config.targets[3].options["gpu"], ("4090", "A100")
+        )
 
     def test_gongji_target_fields(self):
         data = base_config()
@@ -221,7 +226,7 @@ class ConfigLoadTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             config = load_config(write_config(tmp, data))
         options = config.targets[0].options
-        self.assertEqual(options["gpu"], "4090")
+        self.assertEqual(options["gpu"], ("4090",))
         self.assertEqual(options["region"], "广东")
         self.assertEqual(options["min_free"], 1)
         self.assertEqual(options["max_price"], 3.0)
@@ -245,12 +250,11 @@ class ConfigLoadTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             config = load_config(write_config(tmp, data))
         options = config.targets[0].options
-        self.assertEqual(options["gpu"], "4090")
+        self.assertEqual(options["gpu"], ("4090",))
         self.assertEqual(options["region"], "广东")
 
     def test_gongji_invalid_fields_raise(self):
         cases = [
-            ("gpu", ["4090", "A100"]),
             ("region", ["广东", "北京"]),
             ("max_price", -1),
             ("min_cuda", "12.4"),
@@ -285,7 +289,7 @@ class ConfigLoadTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             config = load_config(write_config(tmp, data))
         options = config.targets[0].options
-        self.assertEqual(options["gpu"], "4090")
+        self.assertEqual(options["gpu"], ("4090",))
         self.assertEqual(options["region"], "13区")
         self.assertEqual(options["max_price"], 3.0)
         self.assertEqual(options["min_vram"], 24.0)
@@ -304,12 +308,11 @@ class ConfigLoadTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             config = load_config(write_config(tmp, data))
         options = config.targets[0].options
-        self.assertEqual(options["gpu"], "4090")
+        self.assertEqual(options["gpu"], ("4090",))
         self.assertEqual(options["region"], "13区")
 
     def test_matpool_invalid_fields_raise(self):
         cases = [
-            ("gpu", ["4090", "A100"]),
             ("region", ["13区", "16区"]),
             ("max_price", -1),
             ("min_cuda", "12.4"),
@@ -344,7 +347,7 @@ class ConfigLoadTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             config = load_config(write_config(tmp, data))
         options = config.targets[0].options
-        self.assertEqual(options["gpu"], "A100")
+        self.assertEqual(options["gpu"], ("A100",))
         self.assertEqual(options["region"], "西北")
         self.assertEqual(options["max_price"], 7.0)
         self.assertEqual(options["min_vram"], 40.0)
@@ -363,12 +366,11 @@ class ConfigLoadTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             config = load_config(write_config(tmp, data))
         options = config.targets[0].options
-        self.assertEqual(options["gpu"], "A100")
+        self.assertEqual(options["gpu"], ("A100",))
         self.assertEqual(options["region"], "西北")
 
     def test_gpugeek_invalid_fields_raise(self):
         cases = [
-            ("gpu", ["A100", "4090"]),
             ("region", ["西北", "北京"]),
             ("max_price", -1),
             ("min_cuda", "12.4"),
@@ -660,3 +662,61 @@ class ConfigLoadTests(unittest.TestCase):
             path.write_text("{not json", encoding="utf-8")
             with self.assertRaises(ConfigError):
                 load_config(path)
+
+
+class MultiModelConfigTests(unittest.TestCase):
+    def load_target(self, target):
+        with tempfile.TemporaryDirectory() as tmp:
+            return load_config(
+                write_config(tmp, {"targets": [target]})
+            ).targets[0]
+
+    def test_multi_model_gpu_for_all_platforms(self):
+        for platform in ("gpushare", "gongji", "matpool", "gpugeek"):
+            with self.subTest(platform=platform):
+                target = self.load_target({
+                    "name": "a",
+                    "platform": platform,
+                    "gpu": ["4090", "A100"],
+                })
+                self.assertEqual(
+                    target.options["gpu"], ("4090", "A100")
+                )
+
+    def test_autodl_machine_allows_multiple_models(self):
+        target = self.load_target({
+            "name": "a",
+            "platform": "autodl",
+            "scope": "machine",
+            "region": "西北B区",
+            "gpu": ["RTX 4090", "RTX 4090D"],
+        })
+        self.assertEqual(
+            target.options["gpu"],
+            ("RTX 4090", "RTX 4090D"),
+        )
+
+    def test_grab_rejects_multiple_models(self):
+        with self.assertRaises(ConfigError):
+            self.load_target({
+                "name": "a",
+                "platform": "autodl",
+                "scope": "machine",
+                "region": "西北B区",
+                "gpu": ["RTX 4090", "RTX 4090D"],
+                "grab": {"image": "i", "max_hourly": 3},
+            })
+
+    def test_gpugeek_kind(self):
+        target = self.load_target({
+            "name": "a",
+            "platform": "gpugeek",
+            "kind": "both",
+        })
+        self.assertEqual(target.options["kind"], "both")
+        with self.assertRaises(ConfigError):
+            self.load_target({
+                "name": "a",
+                "platform": "gpugeek",
+                "kind": "bad",
+            })

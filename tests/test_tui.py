@@ -600,3 +600,44 @@ class TuiArgsTests(unittest.TestCase):
         self.assertEqual(view.min_free, 2)
         self.assertEqual(view.max_price, 3)
         self.assertEqual(view.sort, "free-desc")
+
+
+class BmsDisplayTests(unittest.TestCase):
+    def test_bms_month_price_and_fields(self):
+        item = replace(
+            offer(),
+            service_kind="bms",
+            price_per_hour=None,
+            charge_type="monthly",
+            total=None,
+            extra={
+                "price_per_month": 3999.0,
+                "gpu_num": 8,
+                "disk": "SSD 960G",
+                "nic": "25G *2",
+                "channel": "gic",
+                "price_plans": [{
+                    "unit": "month",
+                    "price": 3999.0,
+                    "original": 3999.0,
+                    "member": None,
+                    "scope": "machine",
+                    "raw": {},
+                }],
+            },
+        )
+        snap = Snapshot(
+            (SnapshotItem("a", item),), (), "t", 1, 1
+        )
+        lines = render_tui(
+            DashboardState(snap, None, "a", "b", False),
+            width=150,
+            height=30,
+            config_path="x",
+        )
+        text = "\n".join(lines)
+        self.assertIn("¥3999.00", text)
+        self.assertIn("整机月价", text)
+        self.assertIn("整机 GPU", text)
+        self.assertIn("网卡", text)
+        self.assertIn("渠道", text)
