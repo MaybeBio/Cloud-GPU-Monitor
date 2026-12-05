@@ -17,8 +17,8 @@ SORTS = (
     "week-asc", "week-desc", "month-asc", "month-desc",
     "free-desc", "target",
 )
-TWO_PANE_MIN_WIDTH = 140
-LEFT_PANE_WIDTH = 110
+TWO_PANE_MIN_WIDTH = 150
+LEFT_PANE_WIDTH = 120
 HEADER_HEIGHT = 4
 TABLE_HEADER_HEIGHT = 2
 FOOTER_HEIGHT = 1
@@ -470,24 +470,15 @@ def _detail_lines(row, width: int) -> list:
         ),
         ("机器", row["machine_id"] or "-"),
     ]
-    if extra.get("cpu_name"):
-        pairs.append(("CPU", str(extra["cpu_name"])))
-    if extra.get("cpu_core_num") is not None:
-        pairs.append(
-            ("CPU 核数", str(extra["cpu_core_num"]))
-        )
-    if extra.get("memory_gb") is not None:
-        pairs.append(
-            ("内存", f"{extra['memory_gb']}G")
-        )
-    if extra.get("ram_per_gpu_gb") is not None:
-        pairs.append(
-            ("每卡内存", f"{extra['ram_per_gpu_gb']}G")
-        )
     if extra.get("machine_alias"):
         pairs.append(("机器别名", str(extra["machine_alias"])))
     if extra.get("rent_deadline"):
-        pairs.append(("可租至", str(extra["rent_deadline"])))
+        pairs.append(
+            (
+                "可租至",
+                str(extra["rent_deadline"])[:10],
+            )
+        )
     tags = _tag_text(extra.get("machine_tags"))
     if tags:
         pairs.append(("标签", tags))
@@ -513,8 +504,6 @@ def _detail_lines(row, width: int) -> list:
         )
     base = extra.get("machine_base_info")
     if isinstance(base, dict):
-        if base.get("cpu_name"):
-            pairs.append(("CPU 型号", str(base["cpu_name"])))
         if base.get("memory") is not None:
             pairs.append(
                 ("总内存", _gb_from_bytes(base["memory"]))
@@ -535,7 +524,7 @@ def _detail_lines(row, width: int) -> list:
     if extra.get("max_data_disk_expand_size") is not None:
         pairs.append(
             (
-                "可扩数据盘",
+                "可扩盘",
                 _gb_from_bytes(
                     extra["max_data_disk_expand_size"]
                 ),
@@ -584,14 +573,19 @@ def _detail_lines(row, width: int) -> list:
         ("health_status", "健康状态"),
         ("machine_source", "机器来源"),
         ("created_at", "创建时间"),
-        ("update_at", "更新时间"),
     ):
         if extra.get(key) is not None:
             pairs.append((label, str(extra[key])))
+    updated = extra.get("update_at")
+    if updated and not str(updated).startswith("0001-"):
+        pairs.append(("更新时间", str(updated)))
     if extra.get("on_line") is not None:
-        pairs.append(
-            ("在线状态", str(extra["on_line"]))
-        )
+        online = {
+            1: "在线",
+            2: "在线",
+            0: "离线",
+        }.get(extra["on_line"], f"状态 {extra['on_line']}")
+        pairs.append(("在线状态", online))
     expand = extra.get("disk_expand_price")
     if isinstance(expand, dict):
         parts = []
@@ -602,7 +596,7 @@ def _detail_lines(row, width: int) -> list:
         ):
             if expand.get(key) is not None:
                 parts.append(
-                    f"{label} ¥{expand[key] / 1000:.2f}"
+                    f"{label} ¥{expand[key]:.2f}"
                 )
         if parts:
             pairs.append(("扩容存储", " / ".join(parts)))
@@ -618,7 +612,7 @@ def _detail_lines(row, width: int) -> list:
             )
         if base.get("nvidia_docker") is not None:
             pairs.append(
-                ("NVIDIA Docker", str(base["nvidia_docker"]))
+                ("NVIDIA-D", str(base["nvidia_docker"]))
             )
         if base.get("machine_feature"):
             pairs.append(
@@ -642,7 +636,7 @@ def _detail_lines(row, width: int) -> list:
     for label, value in pairs:
         lines.append(
             (
-                f"{pad_cells(label, 9)} {pad_cells(value, width - 10)}",
+                f"{pad_cells(label, 12)} {pad_cells(value, width - 13)}",
                 "detail",
             )
         )

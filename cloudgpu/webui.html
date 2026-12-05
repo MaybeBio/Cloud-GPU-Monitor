@@ -269,7 +269,7 @@ function rowKey(o) {
     o.machine_id].join("|");
 }
 function gb(value) {
-  const number = Number(value);
+  const number = Number(value) / 1024 ** 3;
   return Number.isFinite(number) ? number.toFixed(0) + "G" : "-";
 }
 function detailHtml(o) {
@@ -285,12 +285,12 @@ function detailHtml(o) {
     ["机器/规格", o.machine_id || "-"]
   ];
   if (extra.machine_alias) pairs.push(["机器别名", extra.machine_alias]);
-  if (extra.rent_deadline) pairs.push(["可租至", extra.rent_deadline]);
+  if (extra.rent_deadline) pairs.push(["可租至", String(extra.rent_deadline).slice(0, 10)]);
   if (extra.cpu_name) pairs.push(["CPU", extra.cpu_name]);
   if (extra.cpu_per_gpu != null) pairs.push(["每卡 CPU", extra.cpu_per_gpu + " 核"]);
   if (extra.cpu_core_num != null) pairs.push(["CPU 核数", extra.cpu_core_num + " 核"]);
   if (extra.cpu_cores != null) pairs.push(["CPU 核数", extra.cpu_cores + " 核"]);
-  if (extra.mem_per_gpu != null) pairs.push(["每卡内存", gb(extra.mem_per_gpu / 1024 ** 2)]);
+  if (extra.mem_per_gpu != null) pairs.push(["每卡内存", gb(extra.mem_per_gpu)]);
   if (extra.ram_per_gpu_gb != null) pairs.push(["每卡内存", extra.ram_per_gpu_gb + "G"]);
   if (extra.memory_gb != null) pairs.push(["内存", extra.memory_gb + "G"]);
   if (extra.max_instance_disk_size != null) pairs.push(["系统盘", gb(extra.max_instance_disk_size)]);
@@ -304,10 +304,15 @@ function detailHtml(o) {
   if (extra.gpu_order_num != null) pairs.push(["已订卡", extra.gpu_order_num]);
   if (extra.binding_instance_num != null) pairs.push(["绑定实例", extra.binding_instance_num]);
   if (extra.max_instance_num != null) pairs.push(["实例上限", extra.max_instance_num]);
-  if (extra.on_line != null) pairs.push(["在线状态", extra.on_line]);
+  if (extra.on_line != null) {
+    const online = {1: "在线", 2: "在线", 0: "离线"}[extra.on_line] || `状态 ${extra.on_line}`;
+    pairs.push(["在线状态", online]);
+  }
   if (extra.machine_source) pairs.push(["机器来源", extra.machine_source]);
-  if (extra.created_at) pairs.push(["创建时间", extra.created_at]);
-  if (extra.update_at) pairs.push(["更新时间", extra.update_at]);
+  if (extra.created_at) pairs.push(["创建时间", String(extra.created_at).slice(0, 19)]);
+  if (extra.update_at && !String(extra.update_at).startsWith("0001-")) {
+    pairs.push(["更新时间", String(extra.update_at).slice(0, 19)]);
+  }
   const base = extra.machine_base_info || {};
   if (base.docker_version) pairs.push(["Docker", base.docker_version]);
   if (base.kernel_version) pairs.push(["内核", base.kernel_version]);
@@ -319,10 +324,12 @@ function detailHtml(o) {
       ["日", expand.daily_price], ["周", expand.weekly_price],
       ["月", expand.monthly_price]
     ].filter(([, v]) => v != null)
-     .map(([k, v]) => `${k} ¥${(Number(v) / 1000).toFixed(2)}`);
+     .map(([k, v]) => `${k} ¥${Number(v).toFixed(2)}`);
     if (parts.length) pairs.push(["扩容存储", parts.join(" / ")]);
   }
-  if (o.description) pairs.push(["说明", o.description]);
+  if (o.description && o.description !== extra.machine_alias) {
+    pairs.push(["说明", o.description]);
+  }
   const plans = (extra.price_plans || []).map(p => {
     const unit = {hour: "按量/时", day: "包日", week: "包周", month: "包月", year: "包年"}[p.unit] || p.unit;
     let extraText = "";
