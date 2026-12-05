@@ -1,17 +1,28 @@
 from __future__ import annotations
 
 import random
+import sys
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Optional
 
 from cloudgpu.autodl_buy import (
+    BuyBlockedError,
     BuyConstraints,
     NoCandidateError,
+    execute_buy,
     prepare_buy,
 )
+from cloudgpu.errors import (
+    AdapterError,
+    AuthFailedError,
+    OrderRejectedError,
+    OrderUncertainError,
+)
 from cloudgpu.grab_store import GrabRun
+from cloudgpu.lock import FileLock, LockError
 
 
 @dataclass(frozen=True)
@@ -250,6 +261,323 @@ def _shadow_cycle(
             updated_at=now,
         )
     )
+
+
+def run_execute(
+    adapter,
+    order_store,
+    grab_store,
+    options: GrabOptions,
+    *,
+    notifier=None,
+    sleeper=time.sleep,
+    clock=None,
+    random_func=random.random,
+    max_cycles=None,
+    lock_path=None,
+) -> int:
+    """受控真实抢卡：加锁、失败关闭，结果不明即转入待核对。"""
+    clock = clock or _utcnow
+    if options.max_hourly is None or (
+        options.max_attempts is None
+        and options.deadline is None
+    ):
+        print(
+            "错误: --execute 需要 --max-hourly 以及 "
+            "--max-attempts 或 --deadline",
+            file=sys.stderr,
+        )
+        return 2
+    capabilities = getattr(adapter, "capabilities", None)
+    if capabilities is None or not getattr(
+        capabilities, "purchase", False
+    ):
+        print(
+            "错误: 平台适配器未声明 purchase 能力，不能下单",
+            file=sys.stderr,
+        )
+        return 2
+
+    if lock_path is None:
+        lock_path = Path("~/.cloudgpu/grab.lock").expanduser()
+    else:
+        lock_path = Path(lock_path).expanduser()
+    lock = FileLock(lock_path)
+    try:
+        lock.acquire()
+    except LockError as exc:
+        print(f"错误: {exc}", file=sys.stderr)
+        return 4
+    try:
+        return _execute_loop(
+            adapter,
+            order_store,
+            grab_store,
+            options,
+            sleeper=sleeper,
+            clock=clock,
+            random_func=random_func,
+            max_cycles=max_cycles,
+        )
+    finally:
+        lock.release()
+
+
+def _execute_loop(
+    adapter,
+    order_store,
+    grab_store,
+    options,
+    *,
+    sleeper,
+    clock,
+    random_func,
+    max_cycles,
+) -> int:
+    existing = grab_store.load(options.target)
+    attempts = existing.attempts if existing else 0
+    created_at = existing.created_at if existing else None
+    instance_name = existing.instance_name if existing else None
+    order_id = existing.order_id if existing else None
+    last_machine = existing.last_machine if existing else None
+    last_price = existing.last_price if existing else None
+
+    def save(phase, message, *, attempts_value=None, **fields):
+        values = dict(
+            attempts=attempts,
+            instance_name=instance_name,
+            order_id=order_id,
+            last_machine=last_machine,
+            last_price=last_price,
+        )
+        values.update(fields)
+        if attempts_value is not None:
+            values["attempts"] = attempts_value
+        _save_run(
+            grab_store,
+            options,
+            phase=phase,
+            message=message,
+            created_at=created_at,
+            clock=clock,
+            **values,
+        )
+
+    blocking = order_store.blocking()
+    if blocking:
+        ids = ", ".join(str(row["id"]) for row in blocking)
+        save(
+            "review",
+            f"存在未解决订单 {ids}，需要先对账",
+        )
+        print(
+            f"错误: 存在未解决订单 {ids}，请先运行 "
+            "autodl orders --reconcile",
+            file=sys.stderr,
+        )
+        return 4
+
+    if existing is not None and existing.phase in (
+        "submitting",
+        "review",
+    ):
+        save(
+            "review",
+            f"抢卡状态为 {existing.phase}，需先对账",
+        )
+        print(
+            "错误: 上次抢卡结果未确认，请先对账",
+            file=sys.stderr,
+        )
+        return 4
+
+    cycles = 0
+    while max_cycles is None or cycles < max_cycles:
+        cycles += 1
+        now_dt = _as_utc(clock())
+        if (
+            options.deadline is not None
+            and now_dt >= options.deadline
+        ):
+            break
+        if (
+            options.max_attempts is not None
+            and attempts >= options.max_attempts
+        ):
+            break
+        now = _iso(now_dt)
+        if created_at is None:
+            created_at = now
+
+        try:
+            plan = plan_grab(adapter, order_store, options)
+        except NoCandidateError:
+            save("waiting", "暂无候选机器")
+            if max_cycles is not None and cycles >= max_cycles:
+                break
+            sleeper(options.interval + _jitter(random_func))
+            continue
+        except BuyBlockedError as exc:
+            save("review", f"存在未解决订单: {exc}")
+            print(f"错误: {exc}", file=sys.stderr)
+            return 4
+        except AuthFailedError as exc:
+            save("paused", f"鉴权失败: {exc}")
+            print(f"错误: {exc}", file=sys.stderr)
+            return 5
+        except AdapterError as exc:
+            save("paused", f"查询失败: {exc}")
+            print(f"错误: {exc}", file=sys.stderr)
+            return 3
+        except ValueError as exc:
+            print(f"错误: {exc}", file=sys.stderr)
+            return 2
+
+        attempts += 1
+        instance_name = plan.instance_name
+        last_machine = plan.offer.machine_id
+        last_price = plan.quote.hourly_total
+        save(
+            "submitting",
+            f"提交 {last_machine} ¥{last_price:.2f}/小时",
+            attempts_value=attempts,
+        )
+
+        try:
+            result = execute_buy(
+                adapter,
+                order_store,
+                plan,
+                max_hourly=options.max_hourly,
+                constraints=options.constraints,
+                clock=clock,
+                hold_for_review=True,
+            )
+        except OrderRejectedError as exc:
+            order_id = getattr(exc, "order_id", None)
+            save(
+                "review",
+                f"下单被拒绝，结果待核对: {exc}",
+                order_id=order_id,
+                attempts_value=attempts,
+            )
+            print(
+                "错误: 下单被拒绝，已记录为待核对订单: "
+                f"{exc}",
+                file=sys.stderr,
+            )
+            return 4
+        except OrderUncertainError as exc:
+            order_id = getattr(exc, "order_id", None)
+            save(
+                "review",
+                f"下单结果不明，等待对账: {exc}",
+                order_id=order_id,
+                attempts_value=attempts,
+            )
+            print(
+                "错误: 下单结果不明，已记录为待核对订单: "
+                f"{exc}",
+                file=sys.stderr,
+            )
+            return 4
+        except BuyBlockedError as exc:
+            save(
+                "review",
+                f"存在未解决订单: {exc}",
+                attempts_value=attempts,
+            )
+            print(f"错误: {exc}", file=sys.stderr)
+            return 4
+        except AuthFailedError as exc:
+            save(
+                "paused",
+                f"鉴权失败: {exc}",
+                attempts_value=attempts,
+            )
+            print(f"错误: {exc}", file=sys.stderr)
+            return 5
+        except NoCandidateError as exc:
+            save(
+                "waiting",
+                f"提交前复核失败: {exc}",
+                attempts_value=attempts,
+            )
+            if max_cycles is not None and cycles >= max_cycles:
+                break
+            sleeper(options.interval + _jitter(random_func))
+            continue
+        except AdapterError as exc:
+            save(
+                "paused",
+                f"下单失败: {exc}",
+                attempts_value=attempts,
+            )
+            print(f"错误: {exc}", file=sys.stderr)
+            return 3
+
+        order_id = result.order_id
+        instance_name = result.plan.instance_name
+        save(
+            "success",
+            f"已创建订单 {order_id}，实例 {instance_name}",
+            order_id=order_id,
+            attempts_value=attempts,
+        )
+        print(
+            f"已创建订单 {order_id}，实例 {instance_name}",
+            file=sys.stderr,
+        )
+        return 0
+
+    return 0
+
+
+def _save_run(
+    grab_store,
+    options,
+    *,
+    phase,
+    message,
+    attempts,
+    instance_name,
+    order_id,
+    last_machine,
+    last_price,
+    created_at,
+    clock,
+) -> None:
+    now = _iso_now(clock)
+    if created_at is None:
+        created_at = now
+    grab_store.save(
+        GrabRun(
+            target=options.target,
+            phase=phase,
+            instance_name=instance_name,
+            order_id=order_id,
+            image_id=options.image_id,
+            count=options.count,
+            max_hourly=options.max_hourly,
+            attempts=attempts,
+            consecutive_errors=0,
+            last_machine=last_machine,
+            last_price=last_price,
+            message=message,
+            created_at=created_at,
+            updated_at=now,
+        )
+    )
+
+
+def _as_utc(value: datetime) -> datetime:
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)
+
+
+def _iso(value: datetime) -> str:
+    return _as_utc(value).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def _jitter(random_func) -> float:

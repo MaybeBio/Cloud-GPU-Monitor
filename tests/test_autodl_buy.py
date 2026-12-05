@@ -733,6 +733,93 @@ class BuyServiceTests(unittest.TestCase):
             store.all()[0]["status"], "unknown"
         )
 
+    def test_exception_order_id_defaults_to_none(self):
+        self.assertIsNone(OrderRejectedError("x").order_id)
+        self.assertIsNone(OrderUncertainError("x").order_id)
+
+    def test_execute_rejection_hold_for_review_marks_unknown(self):
+        adapter, store = self.make()
+        adapter.create_error = OrderRejectedError(
+            "sold", kind="sold_out"
+        )
+        plan = prepare_buy(
+            adapter,
+            store,
+            gpu_model="RTX 4090",
+            count=1,
+            image_id="base:img",
+            max_hourly=5,
+            clock=clock(),
+        )
+        with self.assertRaises(OrderRejectedError) as ctx:
+            execute_buy(
+                adapter,
+                store,
+                plan,
+                max_hourly=5,
+                clock=clock(),
+                hold_for_review=True,
+            )
+        order_id = ctx.exception.order_id
+        self.assertIsNotNone(order_id)
+        self.assertEqual(
+            store.get(order_id)["status"], "unknown"
+        )
+        self.assertEqual(len(store.blocking()), 1)
+
+    def test_execute_uncertain_hold_for_review_sets_order_id(self):
+        adapter, store = self.make()
+        adapter.create_error = OrderUncertainError("timeout")
+        plan = prepare_buy(
+            adapter,
+            store,
+            gpu_model="RTX 4090",
+            count=1,
+            image_id="base:img",
+            max_hourly=5,
+            clock=clock(),
+        )
+        with self.assertRaises(OrderUncertainError) as ctx:
+            execute_buy(
+                adapter,
+                store,
+                plan,
+                max_hourly=5,
+                clock=clock(),
+                hold_for_review=True,
+            )
+        order_id = ctx.exception.order_id
+        self.assertIsNotNone(order_id)
+        self.assertEqual(
+            store.get(order_id)["status"], "unknown"
+        )
+
+    def test_execute_auth_failed_stays_rejected_in_review_mode(self):
+        adapter, store = self.make()
+        adapter.create_error = AuthFailedError("auth")
+        plan = prepare_buy(
+            adapter,
+            store,
+            gpu_model="RTX 4090",
+            count=1,
+            image_id="base:img",
+            max_hourly=5,
+            clock=clock(),
+        )
+        with self.assertRaises(AuthFailedError):
+            execute_buy(
+                adapter,
+                store,
+                plan,
+                max_hourly=5,
+                clock=clock(),
+                hold_for_review=True,
+            )
+        self.assertEqual(
+            store.all()[0]["status"], "rejected"
+        )
+        self.assertEqual(store.blocking(), [])
+
     def test_reconcile_propagates_adapter_error(self):
         adapter, store = self.make()
         adapter.create_error = OrderUncertainError("timeout")

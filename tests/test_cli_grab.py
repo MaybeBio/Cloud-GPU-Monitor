@@ -11,7 +11,7 @@ from cloudgpu import grab as grab_module
 from cloudgpu.adapters.autodl import AutoDLImage, AutoDLQuote
 from cloudgpu.cli import main
 from cloudgpu.grab_store import GrabStore
-from cloudgpu.models import GpuOffer
+from cloudgpu.models import AdapterCapabilities, GpuOffer
 from cloudgpu.orders import OrderStore
 
 
@@ -37,6 +37,9 @@ def make_offer(machine_id="m-1", free=2):
 
 class FakeAutoDL:
     platform = "autodl"
+    capabilities = AdapterCapabilities(
+        read_only=False, purchase=True
+    )
 
     def __init__(self):
         self.images = [
@@ -246,7 +249,7 @@ class GrabCliTests(unittest.TestCase):
         self.assertEqual(row.attempts, 0)
         self.assertEqual(row.last_machine, "m-1")
 
-    def test_execute_not_implemented(self):
+    def test_execute_requires_attempt_cap(self):
         fake = self.make(
             machine_config(
                 grab={"image": "base:img", "max_hourly": 5}
@@ -256,8 +259,30 @@ class GrabCliTests(unittest.TestCase):
             self.args("--execute"), fake, self.env
         )
         self.assertEqual(code, 2)
-        self.assertIn("尚未实现", err)
+        self.assertIn("--max-attempts", err)
         self.assertEqual(fake.created, [])
+
+    def test_execute_submits_once(self):
+        fake = self.make(
+            machine_config(
+                grab={"image": "base:img", "max_hourly": 5}
+            )
+        )
+        self.env["CLOUDGPU_GRAB_LOCK"] = str(
+            self.dir / "grab.lock"
+        )
+        code, _, err = run_cli(
+            self.args("--execute", "--max-attempts", "1"),
+            fake,
+            self.env,
+        )
+        self.assertEqual(code, 0, err)
+        self.assertEqual(len(fake.created), 1)
+        rows = OrderStore(self.db).all()
+        self.assertEqual(rows[0]["status"], "created")
+        self.assertEqual(
+            GrabStore(self.grab_db).load("a").phase, "success"
+        )
 
     def test_shadow_and_execute_are_mutually_exclusive(self):
         fake = self.make(

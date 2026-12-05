@@ -5,11 +5,26 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from cloudgpu.adapters.autodl import AutoDLImage, AutoDLQuote
-from cloudgpu.autodl_buy import BuyConstraints, NoCandidateError
+from cloudgpu.autodl_buy import (
+    BuyConstraints,
+    NoCandidateError,
+    execute_buy,
+)
 from cloudgpu.config import load_config
-from cloudgpu.grab import load_grab_options, plan_grab, run_shadow
+from cloudgpu.errors import (
+    AuthFailedError,
+    OrderRejectedError,
+    OrderUncertainError,
+)
+from cloudgpu.grab import (
+    load_grab_options,
+    plan_grab,
+    run_execute,
+    run_shadow,
+)
 from cloudgpu.grab_store import GrabRun, GrabStore
-from cloudgpu.models import GpuOffer
+from cloudgpu.lock import FileLock
+from cloudgpu.models import AdapterCapabilities, GpuOffer
 from cloudgpu.orders import OrderStore
 
 
@@ -35,6 +50,9 @@ def offer(machine_id="m-1", free=2, price=2.5):
 
 class FakeAdapter:
     platform = "autodl"
+    capabilities = AdapterCapabilities(
+        read_only=False, purchase=True
+    )
 
     def __init__(self):
         self.images = [
@@ -53,6 +71,8 @@ class FakeAdapter:
         self.quote = AutoDLQuote({"origin_price": 4200}, 4.2)
         self.constraint_calls = []
         self.write_calls = []
+        self.created = []
+        self.create_error = None
 
     def list_images(self, *, gpu_model):
         return list(self.images)
@@ -95,6 +115,9 @@ class FakeAdapter:
 
     def create_payg_order(self, **kwargs):
         self.write_calls.append("create_payg_order")
+        self.created.append(kwargs)
+        if self.create_error is not None:
+            raise self.create_error
         return "u-1"
 
 
@@ -498,6 +521,296 @@ class ShadowModeTests(unittest.TestCase):
         self.assertEqual(
             self.grab_store().load("a").phase, "waiting"
         )
+
+
+class ExecuteModeTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.dir = Path(self.tmp.name)
+        self.lock_path = self.dir / "grab.lock"
+
+    def build(self, target):
+        path = self.dir / "config.json"
+        path.write_text(
+            json.dumps({"targets": [target]}), encoding="utf-8"
+        )
+        return load_config(path)
+
+    def options(self, grab=None, **overrides):
+        settings = {
+            "image": "base:img",
+            "max_hourly": 5,
+            "interval": 10,
+        }
+        settings.update(grab or {})
+        config = self.build(machine_target(grab=settings))
+        return load_grab_options(config, "a", **overrides)
+
+    def order_store(self):
+        return OrderStore(self.dir / "orders.db")
+
+    def grab_store(self):
+        return GrabStore(path=self.dir / "grab.db")
+
+    def execute(self, adapter, orders, store, options, **kwargs):
+        kwargs.setdefault("sleeper", lambda seconds: None)
+        kwargs.setdefault("lock_path", self.lock_path)
+        return run_execute(
+            adapter, orders, store, options, **kwargs
+        )
+
+    def test_execute_requires_max_hourly(self):
+        from dataclasses import replace
+
+        options = replace(self.options(max_attempts=1), max_hourly=None)
+        code = self.execute(
+            FakeAdapter(),
+            self.order_store(),
+            self.grab_store(),
+            options,
+        )
+        self.assertEqual(code, 2)
+
+    def test_execute_requires_attempt_cap_or_deadline(self):
+        code = self.execute(
+            FakeAdapter(),
+            self.order_store(),
+            self.grab_store(),
+            self.options(),
+        )
+        self.assertEqual(code, 2)
+
+    def test_execute_requires_purchase_capability(self):
+        adapter = FakeAdapter()
+        adapter.capabilities = AdapterCapabilities(
+            purchase=False
+        )
+        orders = self.order_store()
+        code = self.execute(
+            adapter,
+            orders,
+            self.grab_store(),
+            self.options(max_attempts=1),
+            max_cycles=1,
+        )
+        self.assertEqual(code, 2)
+        self.assertEqual(adapter.write_calls, [])
+        self.assertEqual(orders.all(), [])
+
+    def test_execute_success_writes_created_and_success(self):
+        adapter = FakeAdapter()
+        orders = self.order_store()
+        store = self.grab_store()
+        code = self.execute(
+            adapter,
+            orders,
+            store,
+            self.options(max_attempts=1),
+            max_cycles=1,
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(len(adapter.created), 1)
+        rows = orders.all()
+        self.assertEqual(rows[0]["status"], "created")
+        row = store.load("a")
+        self.assertEqual(row.phase, "success")
+        self.assertEqual(row.attempts, 1)
+        self.assertEqual(row.order_id, rows[0]["id"])
+        self.assertEqual(
+            row.instance_name, rows[0]["instance_name"]
+        )
+
+    def test_execute_rejection_marks_unknown_and_review(self):
+        adapter = FakeAdapter()
+        adapter.create_error = OrderRejectedError(
+            "sold", kind="sold_out"
+        )
+        orders = self.order_store()
+        store = self.grab_store()
+        code = self.execute(
+            adapter,
+            orders,
+            store,
+            self.options(max_attempts=3),
+            max_cycles=2,
+        )
+        self.assertEqual(code, 4)
+        self.assertEqual(len(adapter.created), 1)
+        blocking = orders.blocking()
+        self.assertEqual(len(blocking), 1)
+        self.assertEqual(blocking[0]["status"], "unknown")
+        row = store.load("a")
+        self.assertEqual(row.phase, "review")
+        self.assertEqual(row.order_id, blocking[0]["id"])
+
+    def test_execute_unknown_blocks_next_attempt(self):
+        adapter = FakeAdapter()
+        adapter.create_error = OrderUncertainError("timeout")
+        orders = self.order_store()
+        store = self.grab_store()
+        code = self.execute(
+            adapter,
+            orders,
+            store,
+            self.options(max_attempts=3),
+            max_cycles=3,
+        )
+        self.assertEqual(code, 4)
+        self.assertEqual(len(adapter.created), 1)
+        self.assertEqual(
+            orders.blocking()[0]["status"], "unknown"
+        )
+        self.assertEqual(store.load("a").phase, "review")
+
+    def test_execute_existing_submitting_phase_blocks(self):
+        store = self.grab_store()
+        store.save(
+            GrabRun(
+                target="a",
+                phase="submitting",
+                instance_name="grab-old",
+                order_id=None,
+                image_id="base:img",
+                count=1,
+                max_hourly=5.0,
+                attempts=1,
+                consecutive_errors=0,
+                last_machine="m-1",
+                last_price=4.2,
+                message="",
+                created_at="2026-12-05T00:00:00Z",
+                updated_at="2026-12-05T00:00:00Z",
+            )
+        )
+        adapter = FakeAdapter()
+        code = self.execute(
+            adapter,
+            self.order_store(),
+            store,
+            self.options(max_attempts=1),
+            max_cycles=1,
+        )
+        self.assertEqual(code, 4)
+        self.assertEqual(adapter.write_calls, [])
+        self.assertEqual(store.load("a").phase, "review")
+
+    def test_execute_blocking_order_returns_review(self):
+        orders = self.order_store()
+        options = self.options(max_attempts=1)
+        setup_adapter = FakeAdapter()
+        plan = plan_grab(setup_adapter, orders, options)
+        setup_adapter.create_error = OrderUncertainError(
+            "timeout"
+        )
+        with self.assertRaises(OrderUncertainError):
+            execute_buy(
+                setup_adapter, orders, plan, max_hourly=5
+            )
+        adapter = FakeAdapter()
+        store = self.grab_store()
+        code = self.execute(
+            adapter, orders, store, options, max_cycles=1
+        )
+        self.assertEqual(code, 4)
+        self.assertEqual(adapter.write_calls, [])
+        self.assertEqual(store.load("a").phase, "review")
+
+    def test_execute_lock_contention_returns_four(self):
+        adapter = FakeAdapter()
+        orders = self.order_store()
+        with FileLock(self.lock_path):
+            code = self.execute(
+                adapter,
+                orders,
+                self.grab_store(),
+                self.options(max_attempts=1),
+                max_cycles=1,
+            )
+        self.assertEqual(code, 4)
+        self.assertEqual(adapter.write_calls, [])
+        self.assertEqual(orders.all(), [])
+
+    def test_execute_auth_failure_pauses(self):
+        adapter = FakeAdapter()
+        adapter.create_error = AuthFailedError("auth")
+        orders = self.order_store()
+        store = self.grab_store()
+        code = self.execute(
+            adapter,
+            orders,
+            store,
+            self.options(max_attempts=1),
+            max_cycles=1,
+        )
+        self.assertEqual(code, 5)
+        self.assertEqual(store.load("a").phase, "paused")
+        self.assertEqual(orders.blocking(), [])
+
+    def test_execute_no_candidate_waits_and_stops(self):
+        adapter = FakeAdapter()
+        adapter.candidates = []
+        orders = self.order_store()
+        store = self.grab_store()
+        code = self.execute(
+            adapter,
+            orders,
+            store,
+            self.options(max_attempts=1),
+            max_cycles=2,
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(adapter.write_calls, [])
+        self.assertEqual(orders.all(), [])
+        row = store.load("a")
+        self.assertEqual(row.phase, "waiting")
+        self.assertEqual(row.attempts, 0)
+
+    def test_execute_deadline_already_passed(self):
+        adapter = FakeAdapter()
+        code = self.execute(
+            adapter,
+            self.order_store(),
+            self.grab_store(),
+            self.options(
+                max_attempts=1,
+                deadline="2020-01-01T00:00:00Z",
+            ),
+            max_cycles=2,
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(adapter.write_calls, [])
+
+    def test_execute_respects_existing_attempt_budget(self):
+        store = self.grab_store()
+        store.save(
+            GrabRun(
+                target="a",
+                phase="waiting",
+                instance_name=None,
+                order_id=None,
+                image_id="base:img",
+                count=1,
+                max_hourly=5.0,
+                attempts=2,
+                consecutive_errors=0,
+                last_machine=None,
+                last_price=None,
+                message="",
+                created_at="2026-12-05T00:00:00Z",
+                updated_at="2026-12-05T00:00:00Z",
+            )
+        )
+        adapter = FakeAdapter()
+        code = self.execute(
+            adapter,
+            self.order_store(),
+            store,
+            self.options(max_attempts=2),
+            max_cycles=3,
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(adapter.write_calls, [])
 
 
 if __name__ == "__main__":

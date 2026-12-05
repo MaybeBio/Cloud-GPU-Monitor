@@ -145,6 +145,7 @@ def execute_buy(
     max_hourly,
     constraints=None,
     clock=None,
+    hold_for_review=False,
 ):
     if max_hourly is None or max_hourly <= 0:
         raise ValueError("--execute 必须提供 --max-hourly")
@@ -217,6 +218,10 @@ def execute_buy(
             price_info=quote.price_info,
         )
     except OrderRejectedError as exc:
+        if hold_for_review:
+            store.mark_status(order_id, "unknown", str(exc))
+            exc.order_id = order_id
+            raise
         status = (
             "sold_out" if exc.kind == "sold_out" else "rejected"
         )
@@ -227,6 +232,8 @@ def execute_buy(
         raise
     except OrderUncertainError as exc:
         store.mark_status(order_id, "unknown", str(exc))
+        if hold_for_review:
+            exc.order_id = order_id
         raise
 
     store.mark_created(order_id, instance_uuid)

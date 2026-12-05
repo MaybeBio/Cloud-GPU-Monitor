@@ -55,6 +55,7 @@ from cloudgpu.gongji_state import (
 from cloudgpu.grab import (
     load_grab_options,
     plan_grab,
+    run_execute,
     run_shadow,
 )
 from cloudgpu.grab_store import GrabStore
@@ -2037,13 +2038,6 @@ def _run_grab(args, *, adapter=None, env=None) -> int:
         print(f"错误: {exc}", file=sys.stderr)
         return 2
 
-    if args.execute:
-        print(
-            "错误: --execute 尚未实现，将在后续版本启用",
-            file=sys.stderr,
-        )
-        return 2
-
     try:
         options = load_grab_options(
             config,
@@ -2083,6 +2077,30 @@ def _run_grab(args, *, adapter=None, env=None) -> int:
         except AdapterError as exc:
             print(f"错误: {exc}", file=sys.stderr)
             return 3
+
+    if args.execute:
+        if options.max_hourly is None or (
+            options.max_attempts is None
+            and options.deadline is None
+        ):
+            print(
+                "错误: --execute 需要 --max-hourly 以及 "
+                "--max-attempts 或 --deadline",
+                file=sys.stderr,
+            )
+            return 2
+        grab_store = GrabStore(
+            resolved_env.get("CLOUDGPU_GRAB_DB")
+        )
+        return run_execute(
+            active,
+            store,
+            grab_store,
+            options,
+            lock_path=resolved_env.get(
+                "CLOUDGPU_GRAB_LOCK"
+            ),
+        )
 
     try:
         plan = plan_grab(active, store, options)
@@ -2125,7 +2143,7 @@ def _print_grab_plan(plan, options) -> None:
             "截止    "
             + options.deadline.strftime("%Y-%m-%dT%H:%M:%SZ")
         )
-    print("--shadow/--execute 将在后续版本启用")
+    print("提示: 加 --shadow 演练，加 --execute 真实提交")
 
 
 def _print_find_table(items) -> None:
