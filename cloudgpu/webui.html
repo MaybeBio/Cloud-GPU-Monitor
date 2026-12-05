@@ -177,6 +177,11 @@
   .machine-card .machine-head b { font-size: 13px; }
   .machine-card .machine-head .price { color: var(--accent); }
   .machine-card a { color: var(--accent); }
+  .machine-specs {
+    display: flex; flex-wrap: wrap; gap: 3px 12px;
+    line-height: 1.65; margin: 4px 0 6px;
+  }
+  .machine-specs span { white-space: nowrap; }
   .detail-close {
     position: sticky; top: 0; float: right;
     background: var(--panel-2); color: var(--text);
@@ -331,6 +336,7 @@ let latestRows = [];
 let selectedKey = null;
 let timer = null;
 let prefs = {};
+let machineCache = {};
 
 function esc(value) {
   return String(value ?? "").replace(/[&<>"']/g, c => ({
@@ -396,7 +402,8 @@ function machineCardHtml(m) {
 }
 async function loadAutodlMachines(button) {
   const result = document.getElementById("autodl-machines-result");
-  if (!result) return;
+  const offer = latestRows.find(o => rowKey(o) === selectedKey);
+  if (!result || !offer) return;
   button.disabled = true;
   button.textContent = "查询中…";
   const params = new URLSearchParams({
@@ -414,6 +421,9 @@ async function loadAutodlMachines(button) {
       throw new Error(data.error || "查询失败");
     }
     const machines = data.machines || [];
+    machineCache[rowKey(offer)] = {
+      machines, at: Date.now()
+    };
     result.innerHTML = machines.length
       ? machines.map(machineCardHtml).join("")
       : '<div class="muted">当前没有符合条件的机器</div>';
@@ -509,13 +519,17 @@ function detailHtml(o) {
     if (p.member != null && Math.abs(p.member - p.price) > 0.005) extraText += ` 会员 ¥${Number(p.member).toFixed(2)}`;
     return `<span class="plan"><b>${esc(unit)}</b> ${price(p.price)}${esc(extraText)}</span>`;
   }).join("");
+  const cache = machineCache[rowKey(o)];
+  const cachedCards = cache && Date.now() - cache.at < 60000
+    ? cache.machines.map(machineCardHtml).join("")
+    : "";
   const autodlMachines = o.platform === "autodl" &&
     o.service_kind === "region"
     ? `<div class="autodl-machines">
          <button type="button" id="autodl-machines-button"
            data-region="${esc(o.region || "")}"
-           data-gpu="${esc(o.gpu_model)}">查询机器明细</button>
-         <div id="autodl-machines-result" class="machine-list"></div>
+           data-gpu="${esc(o.gpu_model)}">${cachedCards ? "重新查询机器明细" : "查询机器明细"}</button>
+         <div id="autodl-machines-result" class="machine-list">${cachedCards}</div>
        </div>`
     : "";
   return `
