@@ -2,8 +2,8 @@ import unittest
 
 from cloudgpu.adapters.autodl import AutoDLGpu, AutoDLRegion
 from cloudgpu.config import AppConfig, TargetConfig
-from cloudgpu.errors import AuthRequiredError
-from cloudgpu.jobs import build_jobs
+from cloudgpu.errors import AdapterError, AuthRequiredError
+from cloudgpu.jobs import BrokenWatchJob, build_jobs
 from cloudgpu.models import GpuOffer
 
 
@@ -57,6 +57,8 @@ class FakeAutoDL:
         self.calls.append(
             ("offers", kind, tuple(regions or ()), tuple(models or ()))
         )
+        if self.error == "token":
+            raise AuthRequiredError("缺少 AutoDL token。autodl.token")
         return []
 
     def list_machines(self, *, region, gpu_model, min_idle=1):
@@ -120,6 +122,8 @@ class FakeGongji:
 
     def list_resources(self, **kwargs):
         self.calls.append(("resources", kwargs))
+        if self.error == "token":
+            raise AuthRequiredError("缺少共绩 token。gongji.token")
         return []
 
 
@@ -360,50 +364,85 @@ class BuildJobsTests(unittest.TestCase):
         self.assertEqual(built[0].names, ("terminal",))
         self.assertEqual(built[1].names, ("terminal", "wecom"))
 
-    def test_missing_token_raises(self):
-        with self.assertRaises(AuthRequiredError):
-            self.make_jobs(
-                [target("a", "autodl", scope="region", gpu=("4090",))],
-                adapters={"autodl": FakeAutoDL(error="token")},
-            )
-
-    def test_unknown_model_or_region_raises(self):
-        with self.assertRaises(ValueError):
-            self.make_jobs(
-                [
-                    target(
-                        "a", "autodl", scope="machine",
-                        regions=("北京B区",), gpu=("不存在",),
-                    )
-                ],
-                adapters={"autodl": FakeAutoDL()},
-            )
-        with self.assertRaises(ValueError):
-            self.make_jobs(
-                [
-                    target(
-                        "a", "autodl", scope="machine",
-                        regions=("不存在",), gpu=("RTX 4090D",),
-                    )
-                ],
-                adapters={"autodl": FakeAutoDL()},
-            )
-        with self.assertRaises(ValueError):
-            self.make_jobs(
-                [target("g", "gpushare", gpu="不存在")],
-                adapters={"gpushare": FakeGpuShare()},
-            )
-
-    def test_adapter_reused_for_same_platform(self):
-        auto = FakeAutoDL()
-        self.make_jobs(
+    def test_missing_token_is_deferred_to_fetch(self):
+        auto = FakeAutoDL(error="token")
+        jobs, _ = self.make_jobs(
             [
-                target("a", "autodl", scope="region", gpu=("4090",)),
-                target("b", "autodl", scope="region", gpu=("4090",)),
+                target(
+                    "bad", "autodl", scope="region", gpu=("4090",)
+                ),
+                target("good", "mornai", gpu=("4090",)),
+            ],
+            adapters={"autodl": auto, "mornai": FakeMornAI()},
+        )
+        self.assertEqual(len(jobs), 2)
+        self.assertEqual(auto.token_calls, 0)
+        self.assertNotIsInstance(jobs[0], BrokenWatchJob)
+        with self.assertRaises(AuthRequiredError):
+            jobs[0].fetch_offers("region")
+        self.assertNotIsInstance(jobs[1], BrokenWatchJob)
+
+    def test_unknown_model_or_region_yields_broken_job(self):
+        jobs, _ = self.make_jobs(
+            [
+                target(
+                    "bad", "autodl", scope="machine",
+                    regions=("北京B区",), gpu=("不存在",),
+                ),
+                target("good", "mornai", gpu=("4090",)),
+            ],
+            adapters={
+                "autodl": FakeAutoDL(),
+                "mornai": FakeMornAI(),
+            },
+        )
+        self.assertEqual(len(jobs), 2)
+        self.assertIsInstance(jobs[0], BrokenWatchJob)
+        self.assertIsInstance(jobs[0].error, AdapterError)
+        with self.assertRaises(AdapterError):
+            jobs[0].fetch_offers("machine")
+        self.assertNotIsInstance(jobs[1], BrokenWatchJob)
+
+        unknown_region, _ = self.make_jobs(
+            [
+                target(
+                    "bad", "autodl", scope="machine",
+                    regions=("不存在",), gpu=("RTX 4090D",),
+                )
+            ],
+            adapters={"autodl": FakeAutoDL()},
+        )
+        self.assertIsInstance(unknown_region[0], BrokenWatchJob)
+        with self.assertRaises(AdapterError):
+            unknown_region[0].fetch_offers("machine")
+
+        gpushare, _ = self.make_jobs(
+            [target("g", "gpushare", gpu="不存在")],
+            adapters={"gpushare": FakeGpuShare()},
+        )
+        self.assertIsInstance(gpushare[0], BrokenWatchJob)
+        with self.assertRaises(AdapterError):
+            gpushare[0].fetch_offers("machine")
+
+    def test_adapter_reused_without_token_preflight(self):
+        auto = FakeAutoDL()
+        jobs, _ = self.make_jobs(
+            [
+                target(
+                    "a", "autodl", scope="region", gpu=("4090",)
+                ),
+                target(
+                    "b", "autodl", scope="region", gpu=("4090",)
+                ),
             ],
             adapters={"autodl": auto},
         )
-        self.assertEqual(auto.token_calls, 1)
+        self.assertEqual(len(jobs), 2)
+        self.assertEqual(auto.token_calls, 0)
+        for job in jobs:
+            self.assertNotIsInstance(job, BrokenWatchJob)
+            self.assertEqual(job.fetch_offers("region"), [])
+        self.assertEqual(len(auto.calls), 2)
 
     def test_builds_gongji_job(self):
         gs = FakeGongji()
@@ -474,24 +513,28 @@ class BuildJobsTests(unittest.TestCase):
         self.assertEqual(gs.model_calls, 1)
         self.assertEqual(gs.region_calls, 1)
 
-    def test_gongji_missing_token_raises(self):
+    def test_gongji_missing_token_is_deferred_to_fetch(self):
+        gongji = FakeGongji(error="token")
+        jobs, _ = self.make_jobs(
+            [target("gongji", "gongji", gpu="4090")],
+            adapters={"gongji": gongji},
+        )
+        self.assertEqual(gongji.token_calls, 0)
+        self.assertNotIsInstance(jobs[0], BrokenWatchJob)
         with self.assertRaises(AuthRequiredError):
-            self.make_jobs(
-                [target("gongji", "gongji", gpu="4090")],
-                adapters={"gongji": FakeGongji(error="token")},
-            )
+            jobs[0].fetch_offers("region")
 
-    def test_gongji_unknown_model_or_region_raises(self):
-        with self.assertRaises(ValueError):
-            self.make_jobs(
-                [target("gongji", "gongji", gpu="不存在")],
-                adapters={"gongji": FakeGongji()},
-            )
-        with self.assertRaises(ValueError):
-            self.make_jobs(
-                [target("gongji", "gongji", region="不存在")],
-                adapters={"gongji": FakeGongji()},
-            )
+    def test_gongji_unknown_model_or_region_yields_broken_job(self):
+        for options in ({"gpu": "不存在"}, {"region": "不存在"}):
+            with self.subTest(options=options):
+                jobs, _ = self.make_jobs(
+                    [target("gongji", "gongji", **options)],
+                    adapters={"gongji": FakeGongji()},
+                )
+                self.assertIsInstance(jobs[0], BrokenWatchJob)
+                self.assertIsInstance(jobs[0].error, AdapterError)
+                with self.assertRaises(AdapterError):
+                    jobs[0].fetch_offers("region")
 
     def test_builds_matpool_job(self):
         mp = FakeMatpool()
@@ -562,17 +605,17 @@ class BuildJobsTests(unittest.TestCase):
         self.assertEqual(mp.model_calls, 1)
         self.assertEqual(mp.region_calls, 1)
 
-    def test_matpool_unknown_model_or_region_raises(self):
-        with self.assertRaises(ValueError):
-            self.make_jobs(
-                [target("matpool", "matpool", gpu="不存在")],
-                adapters={"matpool": FakeMatpool()},
-            )
-        with self.assertRaises(ValueError):
-            self.make_jobs(
-                [target("matpool", "matpool", region="不存在")],
-                adapters={"matpool": FakeMatpool()},
-            )
+    def test_matpool_unknown_model_or_region_yields_broken_job(self):
+        for options in ({"gpu": "不存在"}, {"region": "不存在"}):
+            with self.subTest(options=options):
+                jobs, _ = self.make_jobs(
+                    [target("matpool", "matpool", **options)],
+                    adapters={"matpool": FakeMatpool()},
+                )
+                self.assertIsInstance(jobs[0], BrokenWatchJob)
+                self.assertIsInstance(jobs[0].error, AdapterError)
+                with self.assertRaises(AdapterError):
+                    jobs[0].fetch_offers("machine")
 
     def test_builds_gpugeek_job(self):
         gg = FakeGPUGeek()
@@ -691,17 +734,17 @@ class BuildJobsTests(unittest.TestCase):
         )
         self.assertEqual(gg.region_calls, 1)
 
-    def test_gpugeek_unknown_model_or_region_raises(self):
-        with self.assertRaises(ValueError):
-            self.make_jobs(
-                [target("gpugeek", "gpugeek", gpu="不存在")],
-                adapters={"gpugeek": FakeGPUGeek()},
-            )
-        with self.assertRaises(ValueError):
-            self.make_jobs(
-                [target("gpugeek", "gpugeek", region="不存在")],
-                adapters={"gpugeek": FakeGPUGeek()},
-            )
+    def test_gpugeek_unknown_model_or_region_yields_broken_job(self):
+        for options in ({"gpu": "不存在"}, {"region": "不存在"}):
+            with self.subTest(options=options):
+                jobs, _ = self.make_jobs(
+                    [target("gpugeek", "gpugeek", **options)],
+                    adapters={"gpugeek": FakeGPUGeek()},
+                )
+                self.assertIsInstance(jobs[0], BrokenWatchJob)
+                self.assertIsInstance(jobs[0].error, AdapterError)
+                with self.assertRaises(AdapterError):
+                    jobs[0].fetch_offers("cloud")
 
     def test_gpushare_no_filter_skips_catalog_scans(self):
         gs = FakeGpuShare()
