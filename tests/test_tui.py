@@ -58,6 +58,30 @@ def state():
     )
 
 
+def state_with_stale_target():
+    from cloudgpu.snapshot import TargetStatus
+
+    status = TargetStatus(
+        "a",
+        "autodl",
+        False,
+        "2026-12-04T12:00:00Z",
+        last_success_at="2026-12-04T11:00:00Z",
+        error_count=3,
+        last_error="缺少 token",
+        stale=True,
+    )
+    snap = Snapshot(
+        items=(SnapshotItem("a", offer()),),
+        errors=(),
+        checked_at="t",
+        targets_ok=0,
+        targets_total=1,
+        target_statuses=(status,),
+    )
+    return DashboardState(snap, None, "a", "b", False)
+
+
 class RenderTests(unittest.TestCase):
     def test_normal(self):
         lines = render_tui(
@@ -110,6 +134,19 @@ class RenderTests(unittest.TestCase):
             ),
             3,
         )
+
+    def test_tui_marks_stale_target_and_shows_health(self):
+        lines = render_tui(
+            state_with_stale_target(),
+            width=150,
+            height=30,
+            config_path="x",
+        )
+        text = "\n".join(lines)
+        self.assertIn("a!", text)
+        self.assertIn("最后成功", text)
+        self.assertIn("错误次数", text)
+        self.assertIn("最近错误", text)
 
     def test_stale_text(self):
         snap = Snapshot(

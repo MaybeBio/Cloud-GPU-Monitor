@@ -160,6 +160,23 @@
     color: #ffd0d0;
     overflow-wrap: anywhere;
   }
+  .target-health { margin-top: 16px; }
+  .target-health h2 { font-size: 13px; color: var(--muted); margin: 0 0 8px; }
+  .target-health ul { margin: 0; padding: 0; list-style: none; }
+  .target-health li {
+    border-left: 3px solid var(--ok);
+    background: var(--panel);
+    padding: 6px 10px;
+    margin-bottom: 6px;
+    border-radius: 0 6px 6px 0;
+    color: var(--muted);
+    overflow-wrap: anywhere;
+  }
+  .target-health li.bad {
+    border-left-color: var(--err);
+    color: #ffd0d0;
+  }
+  td.target-err { color: var(--err); font-weight: 600; }
   .refresh-error {
     margin-top: 14px;
     border: 1px solid #6b2424;
@@ -183,6 +200,7 @@
 </header>
 <main>
   <div class="stale-banner" id="stale-banner" hidden></div>
+  <div class="target-health" id="target-health"></div>
   <div class="cards" id="cards"></div>
   <div class="filters">
     <div class="field"><label for="platform-filter">平台</label>
@@ -272,6 +290,12 @@ function gb(value) {
   const number = Number(value) / 1024 ** 3;
   return Number.isFinite(number) ? number.toFixed(0) + "G" : "-";
 }
+function targetBad(o) {
+  const status = o.target_status;
+  return Boolean(status && (
+    status.stale || Number(status.error_count || 0) > 0
+  ));
+}
 function detailHtml(o) {
   const extra = o.extra || {};
   const pairs = [
@@ -284,6 +308,12 @@ function detailHtml(o) {
     ["显存", o.gpu_memory_gb == null ? "-" : o.gpu_memory_gb + "G"],
     ["机器/规格", o.machine_id || "-"]
   ];
+  const health = o.target_status;
+  if (health) {
+    pairs.push(["最后成功", health.last_success_at || "-"]);
+    pairs.push(["错误次数", health.error_count == null ? 0 : health.error_count]);
+    pairs.push(["最近错误", health.last_error || "-"]);
+  }
   if (extra.machine_alias) pairs.push(["机器别名", extra.machine_alias]);
   if (extra.rent_deadline) pairs.push(["可租至", String(extra.rent_deadline).slice(0, 10)]);
   if (extra.cpu_name) pairs.push(["CPU", extra.cpu_name]);
@@ -497,6 +527,21 @@ function render(data) {
   document.getElementById("updated").textContent =
     data.checked_at ? `检查时间 ${data.checked_at}` : "尚无成功快照";
 
+  const statuses = data.target_statuses || [];
+  const healthBox = document.getElementById("target-health");
+  healthBox.innerHTML = statuses.length
+    ? "<h2>Target 状态</h2><ul>" + statuses.map(s => {
+        const bad = s.stale || Number(s.error_count || 0) > 0;
+        const parts = [
+          `最后成功 ${s.last_success_at || "-"}`,
+          `错误次数 ${s.error_count == null ? 0 : s.error_count}`
+        ];
+        if (s.last_error) parts.push(`最近错误 ${s.last_error}`);
+        return `<li class="${bad ? "bad" : "good"}">` +
+          `${esc(s.target)} (${esc(s.platform)}): ${esc(parts.join(" / "))}</li>`;
+      }).join("") + "</ul>"
+    : "";
+
   const body = document.getElementById("offers-body");
   const selectedIndex = selectedKey
     ? rows.findIndex(o => rowKey(o) === selectedKey)
@@ -510,7 +555,7 @@ function render(data) {
   } else {
     body.innerHTML = rows.map((o, index) => `
       <tr data-index="${index}" class="${index === selectedIndex ? "selected" : ""}">
-        <td>${esc(o.target)}</td>
+        <td class="${targetBad(o) ? "target-err" : ""}">${esc(o.target)}${targetBad(o) ? "!" : ""}</td>
         <td>${esc(o.platform)}</td>
         <td class="gpu">${esc(o.gpu_model)}</td>
         <td>${esc(o.region || "-")}</td>

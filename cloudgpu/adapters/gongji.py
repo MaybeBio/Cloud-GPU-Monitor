@@ -36,7 +36,11 @@ class GongjiAdapter:
     PATH = PATH
     MARKET_URL = MARKET_URL
     capabilities = AdapterCapabilities(
-        read_only=True,
+        read_only=False,
+        purchase=True,
+        instances=True,
+        stop=True,
+        ttl=True,
         region=True,
         price=True,
         total=False,

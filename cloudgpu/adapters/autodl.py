@@ -93,7 +93,9 @@ class AutoDLAdapter:
         "User-Agent": "cloudgpu/0.1",
     }
     capabilities = AdapterCapabilities(
-        read_only=True,
+        read_only=False,
+        purchase=True,
+        instances=True,
         machine_level=True,
         region=True,
         price=True,
@@ -446,6 +448,10 @@ class AutoDLAdapter:
         region: str,
         gpu_model: str,
         min_idle: int = 1,
+        max_price=None,
+        min_vram_gb=None,
+        min_ram_gb=None,
+        min_cuda=None,
         page_size: int = 90,
         max_pages: int = 20,
     ) -> list:
@@ -456,6 +462,15 @@ class AutoDLAdapter:
             raise ValueError("gpu_model 不能为空")
         if min_idle < 0:
             raise ValueError("min_idle 不能为负数")
+        for name, value in (
+            ("max_price", max_price),
+            ("min_vram_gb", min_vram_gb),
+            ("min_ram_gb", min_ram_gb),
+        ):
+            if value is not None and value < 0:
+                raise ValueError(f"{name} 不能为负数")
+        if min_cuda is not None and _cuda_version(min_cuda) is None:
+            raise ValueError("min_cuda 不是合法版本号")
         if page_size < 1:
             raise ValueError("page_size 必须大于 0")
         if max_pages < 1:
@@ -534,6 +549,17 @@ class AutoDLAdapter:
                 )
             page += 1
 
+        offers = [
+            offer
+            for offer in offers
+            if _machine_matches_filters(
+                offer,
+                max_price=max_price,
+                min_vram_gb=min_vram_gb,
+                min_ram_gb=min_ram_gb,
+                min_cuda=min_cuda,
+            )
+        ]
         offers.sort(
             key=lambda offer: (
                 offer.price_per_hour is None,
@@ -787,6 +813,11 @@ class AutoDLAdapter:
         gpu_model: str,
         count: int,
         region=None,
+        machine_ids=(),
+        min_vram_gb=None,
+        min_ram_gb=None,
+        min_cuda=None,
+        max_card_price=None,
         page_size: int = 90,
         max_pages: int = 20,
     ) -> list:
@@ -798,6 +829,18 @@ class AutoDLAdapter:
             or count < 1
         ):
             raise ValueError("count 必须是 >=1 的整数")
+        for name, value in (
+            ("max_card_price", max_card_price),
+            ("min_vram_gb", min_vram_gb),
+            ("min_ram_gb", min_ram_gb),
+        ):
+            if value is not None and value < 0:
+                raise ValueError(f"{name} 不能为负数")
+        if min_cuda is not None and _cuda_version(min_cuda) is None:
+            raise ValueError("min_cuda 不是合法版本号")
+        if isinstance(machine_ids, str):
+            machine_ids = (machine_ids,)
+        machine_ids = tuple(machine_ids or ())
         if page_size < 1:
             raise ValueError("page_size 必须大于 0")
         if max_pages < 1:
@@ -885,6 +928,18 @@ class AutoDLAdapter:
                 )
             page += 1
 
+        offers = [
+            offer
+            for offer in offers
+            if _machine_matches_filters(
+                offer,
+                max_price=max_card_price,
+                min_vram_gb=min_vram_gb,
+                min_ram_gb=min_ram_gb,
+                min_cuda=min_cuda,
+                machine_ids=machine_ids,
+            )
+        ]
         offers.sort(
             key=lambda offer: (
                 offer.price_per_hour is None,
@@ -1243,6 +1298,44 @@ _CUDA_FLOORS = {
     "NVIDIA-Ada": (11, 3),
     "NVIDIA-Blackwell": (12, 8),
 }
+
+
+def _machine_matches_filters(
+    offer: GpuOffer,
+    *,
+    max_price,
+    min_vram_gb,
+    min_ram_gb,
+    min_cuda,
+    machine_ids=(),
+) -> bool:
+    if machine_ids and offer.machine_id not in machine_ids:
+        return False
+    if max_price is not None:
+        if (
+            offer.price_per_hour is None
+            or offer.price_per_hour > max_price
+        ):
+            return False
+    if min_vram_gb is not None:
+        if (
+            offer.gpu_memory_gb is None
+            or offer.gpu_memory_gb < min_vram_gb
+        ):
+            return False
+    extra = offer.extra or {}
+    if min_ram_gb is not None:
+        ram_bytes = extra.get("mem_per_gpu")
+        if not _is_non_negative_int(ram_bytes):
+            return False
+        if ram_bytes / 1024 ** 3 < min_ram_gb:
+            return False
+    if min_cuda is not None:
+        required = _cuda_version(min_cuda)
+        supported = _cuda_version(extra.get("highest_cuda_version"))
+        if supported is None or supported < required:
+            return False
+    return True
 
 
 def _cuda_version(value):

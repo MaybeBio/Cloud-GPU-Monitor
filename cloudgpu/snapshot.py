@@ -1,10 +1,10 @@
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from datetime import datetime, timezone
+from typing import Optional
 
-from cloudgpu.errors import AdapterError
-from cloudgpu.jobs import build_jobs
+from cloudgpu.jobs import build_job_for_target
 from cloudgpu.models import GpuOffer, filter_offers
 
 
@@ -22,21 +22,25 @@ class SnapshotError:
 
 
 @dataclass(frozen=True)
+class TargetStatus:
+    target: str
+    platform: str
+    ok: bool
+    checked_at: str
+    last_success_at: Optional[str] = None
+    error_count: int = 0
+    last_error: Optional[str] = None
+    stale: bool = False
+
+
+@dataclass(frozen=True)
 class Snapshot:
     items: tuple
     errors: tuple
     checked_at: str
     targets_ok: int
     targets_total: int
-
-
-class _NullNotifier:
-    def send(self, event) -> None:
-        pass
-
-
-def _null_builder(names):
-    return _NullNotifier()
+    target_statuses: tuple = ()
 
 
 def collect_snapshot(
@@ -61,19 +65,20 @@ def collect_snapshot(
 
     items = []
     errors = []
+    statuses = []
     seen = set()
     targets_ok = 0
+    adapters = dict(adapters or {})
 
     for target in targets:
-        single = replace(config, targets=(target,))
         try:
-            jobs = build_jobs(
-                single,
+            job = build_job_for_target(
+                target,
+                config,
                 adapters=adapters,
-                notifier_builder=_null_builder,
+                notifier=None,
                 env=env,
             )
-            job = jobs[0]
             target_offers = []
             for kind in job.kinds:
                 fetched = job.fetch_offers(kind)
@@ -82,9 +87,10 @@ def collect_snapshot(
                         fetched,
                         job.gpu_patterns,
                         job.min_free,
+                        machine_ids=job.machine_ids,
                     )
                 )
-        except (AdapterError, ValueError) as exc:
+        except Exception as exc:
             errors.append(
                 SnapshotError(
                     target=target.name,
@@ -92,11 +98,36 @@ def collect_snapshot(
                     error=str(exc),
                 )
             )
+            statuses.append(
+                TargetStatus(
+                    target=target.name,
+                    platform=target.platform,
+                    ok=False,
+                    checked_at=checked_at,
+                    last_success_at=None,
+                    error_count=1,
+                    last_error=str(exc),
+                    stale=True,
+                )
+            )
             continue
 
         targets_ok += 1
+        statuses.append(
+            TargetStatus(
+                target=target.name,
+                platform=target.platform,
+                ok=True,
+                checked_at=checked_at,
+                last_success_at=None,
+                error_count=0,
+                last_error=None,
+                stale=False,
+            )
+        )
         for offer in target_offers:
             key = (
+                target.name,
                 offer.platform,
                 offer.service_kind,
                 offer.region,
@@ -125,6 +156,7 @@ def collect_snapshot(
         checked_at=checked_at,
         targets_ok=targets_ok,
         targets_total=len(targets),
+        target_statuses=tuple(statuses),
     )
 
 

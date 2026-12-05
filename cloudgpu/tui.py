@@ -431,6 +431,17 @@ def _gpu_width(width: int) -> int:
     return max(10, width - 90)
 
 
+def _target_text(row) -> str:
+    target = row["target"]
+    status = row.get("target_status") or {}
+    if status and (
+        status.get("stale")
+        or (status.get("error_count") or 0) > 0
+    ):
+        return f"{target}!"
+    return target
+
+
 def _row_line(row, width: int, *, selected: bool) -> str:
     vram = (
         f"{row['gpu_memory_gb']}G"
@@ -440,7 +451,7 @@ def _row_line(row, width: int, *, selected: bool) -> str:
     marker = "> " if selected else "  "
     return (
         marker
-        + f"{pad_cells(row['target'], 14)} "
+        + f"{pad_cells(_target_text(row), 14)} "
         f"{pad_cells(row['platform'], 10)} "
         f"{pad_cells(row['gpu_model'], _gpu_width(width))} "
         f"{pad_cells(row['region'] or '-', 10)} "
@@ -475,6 +486,24 @@ def _detail_lines(row, width: int) -> list:
         ),
         ("机器", row["machine_id"] or "-"),
     ]
+    status = row.get("target_status")
+    if status:
+        pairs.extend(
+            [
+                (
+                    "最后成功",
+                    status.get("last_success_at") or "-",
+                ),
+                (
+                    "错误次数",
+                    str(status.get("error_count") or 0),
+                ),
+                (
+                    "最近错误",
+                    status.get("last_error") or "-",
+                ),
+            ]
+        )
     if extra.get("machine_alias"):
         pairs.append(("机器别名", str(extra["machine_alias"])))
     if extra.get("rent_deadline"):

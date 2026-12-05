@@ -1,21 +1,28 @@
 import io
+import json
 import tempfile
 import unittest
 from contextlib import redirect_stderr
 from pathlib import Path
 
+from cloudgpu.adapters.autodl import AutoDLGpu, AutoDLRegion
+from cloudgpu.config import AppConfig, TargetConfig
 from cloudgpu.errors import (
     AdapterError,
     AuthFailedError,
     AuthRequiredError,
 )
+from cloudgpu.jobs import BrokenWatchJob, build_jobs
 from cloudgpu.models import GpuOffer
 from cloudgpu.watch import (
+    SchedulerOptions,
+    WatchJob,
     WatchOptions,
     WatchState,
     evaluate_failure,
     evaluate_success,
     run_watch,
+    run_watch_jobs,
 )
 
 
@@ -312,6 +319,30 @@ class StateTests(unittest.TestCase):
             self.assertTrue(loaded.failures["mornai|cloud"])
             self.assertEqual(oct(path.stat().st_mode & 0o777), "0o600")
 
+    def test_save_writes_version_two(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "state.json"
+            WatchState().save(path)
+            payload = json.loads(
+                path.read_text(encoding="utf-8")
+            )
+            self.assertEqual(payload["version"], 2)
+
+    def test_load_accepts_version_one(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "state.json"
+            path.write_text(
+                '{"version": 1, "inventory": '
+                '{"mornai|cloud|X": {"free": 1, "checked_at": "t"}}, '
+                '"failures": {}}',
+                encoding="utf-8",
+            )
+            state = WatchState.load(path)
+            self.assertEqual(
+                state.inventory,
+                {"mornai|cloud|X": {"free": 1, "checked_at": "t"}},
+            )
+
     def test_corrupt_file_warns_and_returns_empty(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "state.json"
@@ -477,6 +508,305 @@ class AutoDLKeyTests(unittest.TestCase):
         )
         self.assertEqual(len(events), 1)
         self.assertIn("mornai|cloud|RTX4090_48", state.inventory)
+
+
+class TargetScopeTests(unittest.TestCase):
+    def test_inventory_key_appends_target_suffix(self):
+        key = WatchState.inventory_key(
+            "autodl", "machine", "RTX 4090", "西北B区", "m-1",
+            target="job-a",
+        )
+        self.assertEqual(
+            key, "autodl|machine|西北B区|RTX 4090|m-1|job-a"
+        )
+
+    def test_two_targets_same_offer_alert_independently(self):
+        offer = autodl_offer("RTX 4090", 1, "machine", "西北B区", "m-1")
+        state = WatchState()
+        first = evaluate_success(
+            [offer], state, platform="autodl",
+            kinds=("machine",), gpu_patterns=(), min_free=1,
+            checked_at="t", target="job-a",
+        )
+        second = evaluate_success(
+            [offer], state, platform="autodl",
+            kinds=("machine",), gpu_patterns=(), min_free=1,
+            checked_at="t", target="job-b",
+        )
+        self.assertEqual([e.kind for e in first], ["available"])
+        self.assertEqual([e.kind for e in second], ["available"])
+        self.assertEqual(len(state.inventory), 2)
+
+    def test_inventory_key_escapes_target_pipes(self):
+        key = WatchState.inventory_key(
+            "mornai", "cloud", "X", target="a|b",
+        )
+        self.assertEqual(key, "mornai|cloud|X|a%7Cb")
+
+    def test_other_target_does_not_reset_absence(self):
+        offer = autodl_offer("RTX 4090", 1, "machine", "西北B区", "m-1")
+        state = WatchState()
+        args = dict(
+            platform="autodl",
+            kinds=("machine",),
+            gpu_patterns=(),
+            min_free=1,
+            checked_at="t",
+        )
+        evaluate_success([offer], state, target="job-a", **args)
+        evaluate_success([offer], state, target="job-b", **args)
+        again_a = evaluate_success([offer], state, target="job-a", **args)
+        again_b = evaluate_success([offer], state, target="job-b", **args)
+        self.assertEqual(again_a, [])
+        self.assertEqual(again_b, [])
+
+    def test_target_with_pipe_resets_and_realerts(self):
+        offer = autodl_offer("RTX 4090", 1, "machine", "西北B区", "m-1")
+        state = WatchState()
+        args = dict(
+            platform="autodl",
+            kinds=("machine",),
+            gpu_patterns=(),
+            min_free=1,
+            checked_at="t",
+            target="a|b",
+        )
+        first = evaluate_success([offer], state, **args)
+        self.assertEqual([e.kind for e in first], ["available"])
+        evaluate_success([], state, **args)
+        self.assertEqual(
+            state.inventory[
+                "autodl|machine|西北B区|RTX 4090|m-1|a%7Cb"
+            ]["free"],
+            0,
+        )
+        again = evaluate_success([offer], state, **args)
+        self.assertEqual([e.kind for e in again], ["available"])
+
+    def test_evaluate_success_limits_alerts_to_machine_ids(self):
+        state = WatchState()
+        offers = [
+            autodl_offer("RTX 4090", 1, "machine", "西北B区", "m-1"),
+            autodl_offer("RTX 4090", 1, "machine", "西北B区", "m-2"),
+        ]
+        events = evaluate_success(
+            offers,
+            state,
+            platform="autodl",
+            kinds=("machine",),
+            gpu_patterns=(),
+            min_free=1,
+            checked_at="t",
+            machine_ids=("m-2",),
+            target="job",
+        )
+        self.assertEqual([e.kind for e in events], ["available"])
+        self.assertIn("m-2", events[0].title)
+        self.assertNotIn("m-1", events[0].title)
+
+    def test_evaluate_success_no_alert_for_unselected_machine(self):
+        state = WatchState()
+        events = evaluate_success(
+            [autodl_offer("RTX 4090", 1, "machine", "西北B区", "m-1")],
+            state,
+            platform="autodl",
+            kinds=("machine",),
+            gpu_patterns=(),
+            min_free=1,
+            checked_at="t",
+            machine_ids=("m-2",),
+            target="job",
+        )
+        self.assertEqual(events, [])
+
+
+class MachineWiringTests(unittest.TestCase):
+    def test_run_watch_jobs_filters_machine_ids(self):
+        notifier = FakeNotifier()
+        job = WatchJob(
+            name="job",
+            platform="autodl",
+            kinds=("machine",),
+            gpu_patterns=(),
+            min_free=1,
+            fetch_offers=lambda kind: [
+                autodl_offer("RTX 4090", 1, "machine", "西北B区", "m-1"),
+                autodl_offer("RTX 4090", 1, "machine", "西北B区", "m-2"),
+            ],
+            machine_ids=("m-2",),
+            notifier=notifier,
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            code = run_watch_jobs(
+                [job],
+                WatchState(),
+                SchedulerOptions(
+                    interval=5,
+                    jitter=0,
+                    once=True,
+                    quiet=True,
+                    state_path=Path(tmp) / "state.json",
+                ),
+            )
+        self.assertEqual(code, 0)
+        self.assertEqual([e.kind for e in notifier.events], ["available"])
+        self.assertIn("m-2", notifier.events[0].title)
+
+    def test_build_jobs_threads_machine_ids(self):
+        class MachineAdapter:
+            platform = "gpushare"
+
+            def list_models(self):
+                return [
+                    {
+                        "name": "NVIDIA RTX 4090",
+                        "count": 1,
+                        "min_price": 2.5,
+                    }
+                ]
+
+            def list_regions(self):
+                return [{"name": "西北", "count": 1}]
+
+            def list_machines(self, **kwargs):
+                return []
+
+        target = TargetConfig(
+            "gs",
+            "gpushare",
+            {
+                "gpu": "4090",
+                "region": None,
+                "min_free": 1,
+                "max_price": None,
+                "min_vram": None,
+                "min_ram": None,
+                "min_cuda": None,
+                "machine": ("m-1", "m-2"),
+            },
+        )
+        cfg = AppConfig(
+            interval=30,
+            jitter=5,
+            state_file="state.json",
+            notify=("terminal",),
+            platforms={},
+            targets=(target,),
+        )
+        jobs = build_jobs(
+            cfg,
+            adapters={"gpushare": MachineAdapter()},
+            notifier_builder=lambda names: FakeNotifier(),
+        )
+        self.assertEqual(jobs[0].machine_ids, ("m-1", "m-2"))
+
+    def test_autodl_job_passes_machine_filters(self):
+        calls = {}
+
+        class Adapter:
+            platform = "autodl"
+
+            def list_models(self):
+                return [
+                    AutoDLGpu(
+                        "RTX 4090", 24, None, None, None, None
+                    )
+                ]
+
+            def list_regions(self):
+                return [
+                    AutoDLRegion(
+                        "bj-B1",
+                        "北京B区",
+                        "beijingDC2",
+                        "all",
+                        "all",
+                        None,
+                    )
+                ]
+
+            def list_machines(self, **kwargs):
+                calls.update(kwargs)
+                return []
+
+        target = TargetConfig(
+            "am",
+            "autodl",
+            {
+                "scope": "machine",
+                "regions": ("北京B区",),
+                "gpu": ("RTX 4090",),
+                "min_free": 2,
+                "machine": ("m-1",),
+                "max_price": 2.5,
+                "min_vram": 24,
+                "min_ram": 32,
+                "min_cuda": "12.0",
+            },
+        )
+        cfg = AppConfig(
+            interval=30,
+            jitter=5,
+            state_file="state.json",
+            notify=("terminal",),
+            platforms={},
+            targets=(target,),
+        )
+        jobs = build_jobs(
+            cfg,
+            adapters={"autodl": Adapter()},
+            notifier_builder=lambda names: FakeNotifier(),
+        )
+        jobs[0].fetch_offers("machine")
+        self.assertEqual(jobs[0].machine_ids, ("m-1",))
+        self.assertEqual(
+            calls,
+            {
+                "region": "北京B区",
+                "gpu_model": "RTX 4090",
+                "min_idle": 2,
+                "max_price": 2.5,
+                "min_vram_gb": 24,
+                "min_ram_gb": 32,
+                "min_cuda": "12.0",
+            },
+        )
+
+    def test_broken_job_keeps_machine_ids(self):
+        class FailingAdapter:
+            platform = "gpushare"
+
+            def list_models(self):
+                raise AdapterError("boom")
+
+            def list_regions(self):
+                return []
+
+        target = TargetConfig(
+            "gs",
+            "gpushare",
+            {
+                "gpu": "4090",
+                "region": None,
+                "min_free": 1,
+                "machine": ("m-1",),
+            },
+        )
+        cfg = AppConfig(
+            interval=30,
+            jitter=5,
+            state_file="state.json",
+            notify=("terminal",),
+            platforms={},
+            targets=(target,),
+        )
+        jobs = build_jobs(
+            cfg,
+            adapters={"gpushare": FailingAdapter()},
+            notifier_builder=lambda names: FakeNotifier(),
+        )
+        self.assertIsInstance(jobs[0], BrokenWatchJob)
+        self.assertEqual(jobs[0].machine_ids, ("m-1",))
 
 
 class FetchClosureTests(unittest.TestCase):
@@ -763,3 +1093,236 @@ class GPUGeekWatchTests(unittest.TestCase):
         self.assertIn("规格级", events[0].body)
         self.assertIn("¥6.01", events[0].body)
         self.assertIn("AMD EPYC 7763", events[0].body)
+
+
+class BadAdapter:
+    platform = "autodl"
+
+    def list_offers(self, *, kind=None, **kwargs):
+        raise AdapterError("bad target down")
+
+    def list_models(self):
+        raise AuthRequiredError("缺少 AutoDL token。autodl.token")
+
+    def list_regions(self):
+        raise AuthRequiredError("缺少 AutoDL token。autodl.token")
+
+    def list_machines(self, **kwargs):
+        raise AdapterError("bad target down")
+
+
+class GoodAdapter:
+    platform = "mornai"
+
+    def list_offers(self, *, kind=None):
+        return [make_offer("RTX4090", 1)]
+
+
+def two_target_config():
+    return AppConfig(
+        interval=30,
+        jitter=5,
+        state_file="~/.cloudgpu/state.json",
+        notify=("terminal",),
+        platforms={},
+        targets=(
+            TargetConfig(
+                "bad",
+                "autodl",
+                {
+                    "scope": "region",
+                    "regions": (),
+                    "gpu": ("4090",),
+                    "min_free": 1,
+                },
+                ("bad-notify",),
+            ),
+            TargetConfig(
+                "good",
+                "mornai",
+                {"kind": "cloud", "gpu": ("4090",), "min_free": 1},
+                ("good-notify",),
+            ),
+        ),
+    )
+
+
+class TargetIsolationTests(unittest.TestCase):
+    def notifier_builder(self):
+        notifiers = {}
+
+        def builder(names):
+            if names not in notifiers:
+                notifiers[names] = FakeNotifier()
+            return notifiers[names]
+
+        return builder, notifiers
+
+    def test_one_bad_target_does_not_break_watch(self):
+        builder, _ = self.notifier_builder()
+        jobs = build_jobs(
+            two_target_config(),
+            adapters={"autodl": BadAdapter(), "mornai": GoodAdapter()},
+            notifier_builder=builder,
+        )
+        self.assertEqual(len(jobs), 2)
+        self.assertEqual([job.name for job in jobs], ["bad", "good"])
+        with self.assertRaises(AdapterError):
+            jobs[0].fetch_offers("region")
+        self.assertEqual(
+            [offer.gpu_model for offer in jobs[1].fetch_offers("cloud")],
+            ["RTX4090"],
+        )
+
+    def test_construction_error_becomes_broken_job(self):
+        target = TargetConfig(
+            "am",
+            "autodl",
+            {
+                "scope": "machine",
+                "regions": ("北京B区",),
+                "gpu": ("RTX 4090",),
+                "min_free": 1,
+            },
+        )
+        cfg = AppConfig(
+            interval=30,
+            jitter=5,
+            state_file="state.json",
+            notify=("terminal",),
+            platforms={},
+            targets=(target,),
+        )
+        jobs = build_jobs(
+            cfg,
+            adapters={"autodl": BadAdapter()},
+            notifier_builder=lambda names: FakeNotifier(),
+        )
+        self.assertEqual(len(jobs), 1)
+        job = jobs[0]
+        self.assertIsInstance(job, BrokenWatchJob)
+        self.assertIsInstance(job.error, AuthRequiredError)
+        with self.assertRaises(AuthRequiredError):
+            job.fetch_offers("machine")
+        self.assertEqual(job.name, "am")
+        self.assertEqual(job.platform, "autodl")
+        self.assertEqual(job.kinds, ("machine",))
+        self.assertEqual(job.gpu_patterns, ("RTX 4090",))
+        self.assertEqual(job.min_free, 1)
+        self.assertEqual(job.reset_prefixes, ())
+        self.assertIn("autodl.token", job.credential_hint)
+        self.assertIsNotNone(job.notifier)
+
+    def test_non_adapter_construction_error_is_wrapped(self):
+        class RaisesValue:
+            platform = "autodl"
+
+            def list_models(self):
+                raise ValueError("boom")
+
+        target = TargetConfig(
+            "am",
+            "autodl",
+            {
+                "scope": "machine",
+                "regions": ("北京B区",),
+                "gpu": ("RTX 4090",),
+                "min_free": 1,
+            },
+        )
+        cfg = AppConfig(
+            interval=30,
+            jitter=5,
+            state_file="state.json",
+            notify=("terminal",),
+            platforms={},
+            targets=(target,),
+        )
+        jobs = build_jobs(
+            cfg,
+            adapters={"autodl": RaisesValue()},
+            notifier_builder=lambda names: FakeNotifier(),
+        )
+        self.assertIsInstance(jobs[0], BrokenWatchJob)
+        self.assertIsInstance(jobs[0].error, AdapterError)
+        self.assertIn("boom", str(jobs[0].error))
+
+    def test_build_jobs_does_not_preflight_tokens(self):
+        calls = []
+
+        class TokenAdapter:
+            platform = "gpushare"
+
+            def require_token(self):
+                calls.append("token")
+                raise AuthRequiredError("缺少 token")
+
+            def list_models(self):
+                return [
+                    {
+                        "name": "NVIDIA RTX 4090",
+                        "count": 1,
+                        "min_price": 2.5,
+                    }
+                ]
+
+            def list_regions(self):
+                return [{"name": "西北", "count": 1}]
+
+            def list_machines(self, **kwargs):
+                return []
+
+        target = TargetConfig(
+            "gs",
+            "gpushare",
+            {
+                "gpu": "4090",
+                "region": None,
+                "min_free": 1,
+                "max_price": None,
+                "min_vram": None,
+                "min_ram": None,
+                "min_cuda": None,
+            },
+        )
+        cfg = AppConfig(
+            interval=30,
+            jitter=5,
+            state_file="state.json",
+            notify=("terminal",),
+            platforms={},
+            targets=(target,),
+        )
+        jobs = build_jobs(
+            cfg,
+            adapters={"gpushare": TokenAdapter()},
+            notifier_builder=lambda names: FakeNotifier(),
+        )
+        self.assertEqual(calls, [])
+        self.assertNotIsInstance(jobs[0], BrokenWatchJob)
+
+    def test_watch_keeps_good_target_when_other_fails(self):
+        builder, notifiers = self.notifier_builder()
+        jobs = build_jobs(
+            two_target_config(),
+            adapters={"autodl": BadAdapter(), "mornai": GoodAdapter()},
+            notifier_builder=builder,
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            code = run_watch_jobs(
+                jobs,
+                WatchState(),
+                SchedulerOptions(
+                    interval=5,
+                    jitter=0,
+                    once=True,
+                    quiet=True,
+                    state_path=Path(tmp) / "state.json",
+                ),
+            )
+        self.assertEqual(code, 0)
+        bad = notifiers[("bad-notify",)]
+        good = notifiers[("good-notify",)]
+        self.assertEqual([e.kind for e in bad.events], ["failure"])
+        self.assertEqual([e.kind for e in good.events], ["available"])
+

@@ -15,7 +15,12 @@ from cloudgpu.dashboard import (
     _now_text,
 )
 from cloudgpu.models import GpuOffer
-from cloudgpu.snapshot import Snapshot, SnapshotError, SnapshotItem
+from cloudgpu.snapshot import (
+    Snapshot,
+    SnapshotError,
+    SnapshotItem,
+    TargetStatus,
+)
 
 
 def offer(model="RTX 4090", price=2.5, free=1, total=8):
@@ -46,6 +51,41 @@ def snapshot():
         checked_at="2026-12-04T12:00:00Z",
         targets_ok=1,
         targets_total=2,
+        target_statuses=(
+            TargetStatus(
+                target="a",
+                platform="autodl",
+                ok=True,
+                checked_at="2026-12-04T12:00:00Z",
+                last_success_at="2026-12-04T12:00:00Z",
+                error_count=0,
+            ),
+        ),
+    )
+
+
+def snapshot_with_status(ok=True):
+    status = TargetStatus(
+        target="a",
+        platform="autodl",
+        ok=ok,
+        checked_at="2026-12-04T12:00:00Z",
+        last_success_at=None,
+        error_count=0 if ok else 1,
+        last_error=None if ok else "down",
+        stale=False,
+    )
+    return Snapshot(
+        items=(SnapshotItem("a", offer()),) if ok else (),
+        errors=(
+            ()
+            if ok
+            else (SnapshotError("a", "autodl", "down"),)
+        ),
+        checked_at="2026-12-04T12:00:00Z",
+        targets_ok=1 if ok else 0,
+        targets_total=1,
+        target_statuses=(status,),
     )
 
 
@@ -97,6 +137,62 @@ class ServiceTests(unittest.TestCase):
             config(30, 5), random_func=lambda: 0.5
         )
         self.assertAlmostEqual(service.next_delay(), 32.5)
+
+    def test_dashboard_keeps_last_success_after_failure(self):
+        service = DashboardService(config())
+        with patch(
+            "cloudgpu.dashboard.collect_snapshot",
+            return_value=snapshot_with_status(ok=True),
+        ):
+            service.refresh()
+        with patch(
+            "cloudgpu.dashboard.collect_snapshot",
+            return_value=snapshot_with_status(ok=False),
+        ):
+            service.refresh()
+        status = service.state().snapshot.target_statuses[0]
+        self.assertIsNotNone(status.last_success_at)
+        self.assertEqual(status.error_count, 1)
+        self.assertFalse(status.stale)
+
+    def test_dashboard_marks_old_success_stale(self):
+        now = [datetime(2026, 12, 4, tzinfo=timezone.utc)]
+        service = DashboardService(
+            config(10, 0), clock=lambda: now[0]
+        )
+        with patch(
+            "cloudgpu.dashboard.collect_snapshot",
+            return_value=snapshot_with_status(ok=True),
+        ):
+            service.refresh()
+        now[0] = now[0].replace(second=40)
+        with patch(
+            "cloudgpu.dashboard.collect_snapshot",
+            return_value=snapshot_with_status(ok=False),
+        ):
+            service.refresh()
+        status = service.state().snapshot.target_statuses[0]
+        self.assertIsNotNone(status.last_success_at)
+        self.assertEqual(status.error_count, 1)
+        self.assertTrue(status.stale)
+
+    def test_dashboard_resets_errors_after_success(self):
+        service = DashboardService(config())
+        with patch(
+            "cloudgpu.dashboard.collect_snapshot",
+            return_value=snapshot_with_status(ok=False),
+        ):
+            service.refresh()
+        with patch(
+            "cloudgpu.dashboard.collect_snapshot",
+            return_value=snapshot_with_status(ok=True),
+        ):
+            service.refresh()
+        status = service.state().snapshot.target_statuses[0]
+        self.assertTrue(status.ok)
+        self.assertEqual(status.error_count, 0)
+        self.assertFalse(status.stale)
+        self.assertIsNotNone(status.last_success_at)
 
     def test_start_and_stop(self):
         service = DashboardService(config(0.01, 0))
@@ -284,10 +380,29 @@ class FormatTests(unittest.TestCase):
         self.assertEqual(rows[0]["gpu_model"], "RTX 4090")
         self.assertEqual(rows[0]["free"], 1)
         self.assertEqual(rows[0]["total"], 8)
+        self.assertEqual(
+            rows[0]["target_status"]["target"], "a"
+        )
+        self.assertTrue(rows[0]["target_status"]["ok"])
 
     def test_empty_rows(self):
         empty = Snapshot((), (), "t", 0, 0)
         self.assertEqual(snapshot_rows(empty), [])
+
+    def test_payload_includes_target_statuses(self):
+        payload = snapshot_payload(
+            DashboardState(snapshot(), None, "a", "b", False)
+        )
+        self.assertEqual(
+            payload["offers"][0]["target_status"]["target"], "a"
+        )
+        self.assertTrue(
+            payload["offers"][0]["target_status"]["ok"]
+        )
+        self.assertEqual(len(payload["target_statuses"]), 1)
+        self.assertEqual(
+            payload["target_statuses"][0]["target"], "a"
+        )
 
     def test_price_and_free(self):
         self.assertEqual(format_price(2.5), "¥2.50")

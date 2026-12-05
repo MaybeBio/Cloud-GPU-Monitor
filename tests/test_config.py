@@ -1,6 +1,7 @@
 import json
 import tempfile
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 
 from cloudgpu.config import AppConfig, ConfigError, TargetConfig, load_config
@@ -381,6 +382,275 @@ class ConfigLoadTests(unittest.TestCase):
                 with tempfile.TemporaryDirectory() as tmp:
                     with self.assertRaises(ConfigError):
                         load_config(write_config(tmp, data))
+
+    def test_machine_filter_accepted_for_all_platforms(self):
+        data = base_config()
+        data["targets"][0]["machine"] = "m-1"
+        data["targets"][3]["machine"] = ["m-1", "m-2"]
+        with tempfile.TemporaryDirectory() as tmp:
+            config = load_config(write_config(tmp, data))
+        self.assertEqual(config.targets[0].options["machine"], ("m-1",))
+        self.assertEqual(
+            config.targets[3].options["machine"], ("m-1", "m-2")
+        )
+
+    def test_machine_without_value_is_empty_tuple(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            config = load_config(write_config(tmp, base_config()))
+        self.assertEqual(config.targets[0].options["machine"], ())
+
+    def test_invalid_machine_value_raises(self):
+        data = base_config()
+        data["targets"][0]["machine"] = 1
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(ConfigError):
+                load_config(write_config(tmp, data))
+
+    def test_autodl_machine_scope_filters(self):
+        data = base_config()
+        target = data["targets"][2]
+        target.update(
+            {
+                "machine": ["m-1", "m-2"],
+                "max_price": 2.5,
+                "min_vram": 24,
+                "min_ram": 32,
+                "min_cuda": "12.0",
+            }
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            config = load_config(write_config(tmp, data))
+        options = config.targets[2].options
+        self.assertEqual(options["machine"], ("m-1", "m-2"))
+        self.assertEqual(options["max_price"], 2.5)
+        self.assertEqual(options["min_vram"], 24.0)
+        self.assertEqual(options["min_ram"], 32.0)
+        self.assertEqual(options["min_cuda"], "12.0")
+
+    def test_autodl_region_scope_rejects_machine_filter(self):
+        data = base_config()
+        data["targets"][1]["machine"] = "m-1"
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(ConfigError):
+                load_config(write_config(tmp, data))
+
+    def test_autodl_region_scope_rejects_machine_only_filters(self):
+        cases = [
+            ("max_price", 2.0),
+            ("min_vram", 24),
+            ("min_ram", 32),
+            ("min_cuda", "12.0"),
+        ]
+        for key, value in cases:
+            with self.subTest(key=key):
+                data = base_config()
+                data["targets"][1][key] = value
+                with tempfile.TemporaryDirectory() as tmp:
+                    with self.assertRaises(ConfigError):
+                        load_config(write_config(tmp, data))
+
+    def test_autodl_machine_scope_rejects_bad_cuda(self):
+        data = base_config()
+        data["targets"][2]["min_cuda"] = "abc"
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(ConfigError):
+                load_config(write_config(tmp, data))
+
+    def test_parse_autodl_grab_config(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            config = load_config(
+                write_config(
+                    tmp,
+                    {
+                        "targets": [
+                            {
+                                "name": "a",
+                                "platform": "autodl",
+                                "scope": "machine",
+                                "region": "西北B区",
+                                "gpu": "RTX 4090",
+                                "grab": {
+                                    "image": "base-image-x",
+                                    "count": 1,
+                                    "max_hourly": 3,
+                                    "max_attempts": 10,
+                                    "deadline": "2026-12-06T00:00:00Z",
+                                    "interval": 15,
+                                    "reject_review_seconds": 300,
+                                    "name_prefix": "grab",
+                                },
+                            }
+                        ]
+                    },
+                )
+            )
+        grab = config.targets[0].options["grab"]
+        self.assertEqual(grab["image"], "base-image-x")
+        self.assertEqual(grab["count"], 1)
+        self.assertEqual(grab["max_hourly"], 3.0)
+        self.assertEqual(grab["max_attempts"], 10)
+        self.assertEqual(
+            grab["deadline"],
+            datetime(2026, 12, 6, tzinfo=timezone.utc),
+        )
+        self.assertEqual(grab["interval"], 15.0)
+        self.assertEqual(grab["reject_review_seconds"], 300.0)
+        self.assertEqual(grab["name_prefix"], "grab")
+
+    def test_grab_deadline_normalized_to_utc(self):
+        for value, expected in [
+            ("2026-12-06T00:00:00Z", datetime(2026, 12, 6, tzinfo=timezone.utc)),
+            (
+                "2026-12-06T08:00:00+08:00",
+                datetime(2026, 12, 6, tzinfo=timezone.utc),
+            ),
+        ]:
+            with self.subTest(value=value):
+                data = base_config()
+                data["targets"][2]["grab"] = {
+                    "image": "i",
+                    "max_hourly": 3,
+                    "deadline": value,
+                }
+                with tempfile.TemporaryDirectory() as tmp:
+                    config = load_config(write_config(tmp, data))
+                deadline = config.targets[2].options["grab"]["deadline"]
+                self.assertEqual(deadline, expected)
+                self.assertIs(deadline.tzinfo, timezone.utc)
+
+    def test_grab_rejects_naive_deadline(self):
+        data = base_config()
+        data["targets"][2]["grab"] = {
+            "image": "i",
+            "max_hourly": 3,
+            "deadline": "2026-12-06T00:00:00",
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(ConfigError):
+                load_config(write_config(tmp, data))
+
+    def test_grab_defaults(self):
+        data = base_config()
+        data["targets"][2]["grab"] = {"image": "i", "max_hourly": 3}
+        with tempfile.TemporaryDirectory() as tmp:
+            config = load_config(write_config(tmp, data))
+        grab = config.targets[2].options["grab"]
+        self.assertEqual(grab["count"], 1)
+        self.assertIsNone(grab["max_attempts"])
+        self.assertIsNone(grab["deadline"])
+        self.assertEqual(grab["interval"], 15.0)
+        self.assertEqual(grab["reject_review_seconds"], 300.0)
+        self.assertEqual(grab["name_prefix"], "cloudgpu")
+
+    def test_grab_absent_has_no_options_key(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            config = load_config(write_config(tmp, base_config()))
+        self.assertNotIn("grab", config.targets[2].options)
+
+    def test_grab_rejects_region_scope(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = write_config(
+                tmp,
+                {
+                    "targets": [
+                        {
+                            "name": "a",
+                            "platform": "autodl",
+                            "scope": "region",
+                            "region": "x",
+                            "gpu": ["y"],
+                            "grab": {"image": "i", "max_hourly": 3},
+                        }
+                    ]
+                },
+            )
+            with self.assertRaises(ConfigError):
+                load_config(path)
+
+    def test_grab_rejects_credentials(self):
+        for key in ("token", "api_key", "Password"):
+            with self.subTest(key=key):
+                data = base_config()
+                data["targets"][2]["grab"] = {
+                    "image": "i",
+                    "max_hourly": 3,
+                    key: "secret",
+                }
+                with tempfile.TemporaryDirectory() as tmp:
+                    with self.assertRaises(ConfigError):
+                        load_config(write_config(tmp, data))
+
+    def test_grab_rejects_unknown_key(self):
+        data = base_config()
+        data["targets"][2]["grab"] = {
+            "image": "i",
+            "max_hourly": 3,
+            "unknown": 1,
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(ConfigError):
+                load_config(write_config(tmp, data))
+
+    def test_grab_requires_image_and_max_hourly(self):
+        cases = [
+            {"max_hourly": 3},
+            {"image": "i"},
+            {"image": "  ", "max_hourly": 3},
+            {"image": 123, "max_hourly": 3},
+        ]
+        for grab in cases:
+            with self.subTest(grab=grab):
+                data = base_config()
+                data["targets"][2]["grab"] = grab
+                with tempfile.TemporaryDirectory() as tmp:
+                    with self.assertRaises(ConfigError):
+                        load_config(write_config(tmp, data))
+
+    def test_grab_rejects_invalid_ranges(self):
+        cases = [
+            ("count", 0),
+            ("count", 1.5),
+            ("count", True),
+            ("max_hourly", 0),
+            ("max_hourly", -1),
+            ("max_hourly", "3"),
+            ("max_attempts", 0),
+            ("max_attempts", 1.5),
+            ("max_attempts", True),
+            ("interval", 4.9),
+            ("interval", "15"),
+            ("reject_review_seconds", 29),
+            ("name_prefix", ""),
+            ("name_prefix", "bad/name"),
+            ("name_prefix", "bad name"),
+            ("deadline", "not-a-date"),
+            ("deadline", 123),
+        ]
+        for key, value in cases:
+            with self.subTest(key=key, value=value):
+                data = base_config()
+                grab = {"image": "i", "max_hourly": 3}
+                grab[key] = value
+                data["targets"][2]["grab"] = grab
+                with tempfile.TemporaryDirectory() as tmp:
+                    with self.assertRaises(ConfigError):
+                        load_config(write_config(tmp, data))
+
+    def test_grab_is_non_dict_raises(self):
+        for value in (None, "x", 1, []):
+            with self.subTest(value=value):
+                data = base_config()
+                data["targets"][2]["grab"] = value
+                with tempfile.TemporaryDirectory() as tmp:
+                    with self.assertRaises(ConfigError):
+                        load_config(write_config(tmp, data))
+
+    def test_grab_rejected_for_non_autodl_platform(self):
+        data = base_config()
+        data["targets"][3]["grab"] = {"image": "i", "max_hourly": 3}
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(ConfigError):
+                load_config(write_config(tmp, data))
 
     def test_missing_or_invalid_json_raises(self):
         with tempfile.TemporaryDirectory() as tmp:

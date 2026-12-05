@@ -102,10 +102,48 @@ class FakeAutoDL:
     def require_token(self):
         raise self.error
 
+    def list_offers(self, **kwargs):
+        raise self.error
+
+
+class FakeAutoDLConstruction:
+    platform = "autodl"
+
+    def __init__(self, error):
+        self.error = error
+
+    def list_models(self):
+        raise self.error
+
 
 class SnapshotTests(unittest.TestCase):
     def clock(self):
         return lambda: datetime(2026, 12, 4, tzinfo=timezone.utc)
+
+    def test_collect_snapshot_records_target_status(self):
+        cfg = config([target("a", "mornai")])
+        snap = collect_snapshot(
+            cfg, adapters={"mornai": FakeMornAI([make_offer()])}
+        )
+        status = {s.target: s for s in snap.target_statuses}["a"]
+        self.assertTrue(status.ok)
+        self.assertEqual(status.error_count, 0)
+        self.assertIsNone(status.last_success_at)
+        self.assertIsNone(status.last_error)
+
+    def test_collect_snapshot_records_failed_target_status(self):
+        snap = collect_snapshot(
+            config([target("bad", "mornai")]),
+            adapters={"mornai": FakeMornAI(error=AdapterError("down"))},
+            clock=self.clock(),
+        )
+        status = {s.target: s for s in snap.target_statuses}["bad"]
+        self.assertFalse(status.ok)
+        self.assertEqual(status.error_count, 1)
+        self.assertIn("down", status.last_error)
+        self.assertEqual(
+            status.checked_at, "2026-12-04T00:00:00Z"
+        )
 
     def test_collects_and_sorts_by_price(self):
         mornai = FakeMornAI(
@@ -196,22 +234,16 @@ class SnapshotTests(unittest.TestCase):
         self.assertEqual(len(snapshot.errors), 2)
         self.assertEqual(snapshot.items, ())
 
-    def test_dedupes_same_offer_across_targets(self):
+    def test_snapshot_keeps_same_offer_for_each_target(self):
         offer = make_offer()
-        fake = FakeMornAI([offer])
-        snapshot = collect_snapshot(
-            config(
-                [
-                    target("first", "mornai", gpu=("4090",)),
-                    target("second", "mornai", gpu=("4090",)),
-                ]
-            ),
-            adapters={"mornai": fake},
-            clock=self.clock(),
+        cfg = config([
+            target("a", "mornai"),
+            target("b", "mornai"),
+        ])
+        snap = collect_snapshot(
+            cfg, adapters={"mornai": FakeMornAI([offer])}
         )
-        self.assertEqual(len(snapshot.items), 1)
-        self.assertEqual(snapshot.items[0].target, "first")
-        self.assertEqual(snapshot.targets_ok, 2)
+        self.assertEqual([item.target for item in snap.items], ["a", "b"])
 
     def test_dedupe_keeps_different_machine_ids(self):
         offers = [
@@ -390,3 +422,79 @@ class SnapshotTests(unittest.TestCase):
         )
         self.assertEqual(snapshot.targets_ok, 1)
         self.assertEqual(snapshot.items, ())
+
+    def test_status_kept_for_broken_construction(self):
+        snapshot = collect_snapshot(
+            config(
+                [
+                    target(
+                        "bad",
+                        "autodl",
+                        scope="machine",
+                        regions=("北京B区",),
+                        gpu=("RTX 4090",),
+                    )
+                ]
+            ),
+            adapters={
+                "autodl": FakeAutoDLConstruction(
+                    AuthRequiredError("缺少 AutoDL token")
+                )
+            },
+            clock=self.clock(),
+        )
+        self.assertEqual(snapshot.targets_ok, 0)
+        self.assertEqual(snapshot.targets_total, 1)
+        self.assertEqual(len(snapshot.target_statuses), 1)
+        status = snapshot.target_statuses[0]
+        self.assertFalse(status.ok)
+        self.assertIn("token", status.last_error)
+        self.assertTrue(status.stale)
+
+    def test_non_adapter_construction_error_is_isolated(self):
+        snapshot = collect_snapshot(
+            config(
+                [
+                    target(
+                        "bad",
+                        "autodl",
+                        scope="machine",
+                        regions=("北京B区",),
+                        gpu=("RTX 4090",),
+                    ),
+                    target("good", "mornai"),
+                ]
+            ),
+            adapters={
+                "autodl": FakeAutoDLConstruction(ValueError("boom")),
+                "mornai": FakeMornAI([make_offer()]),
+            },
+            clock=self.clock(),
+        )
+        self.assertEqual(snapshot.targets_ok, 1)
+        self.assertEqual(snapshot.targets_total, 2)
+        self.assertEqual(len(snapshot.target_statuses), 2)
+        statuses = {
+            status.target: status for status in snapshot.target_statuses
+        }
+        self.assertFalse(statuses["bad"].ok)
+        self.assertIn("boom", statuses["bad"].last_error)
+        self.assertTrue(statuses["good"].ok)
+
+    def test_non_adapter_fetch_error_is_isolated(self):
+        snapshot = collect_snapshot(
+            config(
+                [
+                    target("bad", "mornai"),
+                    target("good", "mornai"),
+                ]
+            ),
+            adapters={
+                "mornai": FakeMornAI(
+                    error=RuntimeError("unexpected")
+                )
+            },
+            clock=self.clock(),
+        )
+        self.assertEqual(snapshot.targets_ok, 0)
+        self.assertEqual(len(snapshot.target_statuses), 2)

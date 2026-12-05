@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import sqlite3
 import sys
 from dataclasses import asdict
 from pathlib import Path
@@ -52,6 +53,13 @@ from cloudgpu.gongji_state import (
     GongjiStateError,
     GongjiTtlStore,
 )
+from cloudgpu.grab import (
+    load_grab_options,
+    plan_grab,
+    run_execute,
+    run_shadow,
+)
+from cloudgpu.grab_store import GrabStore, GrabStoreError
 from cloudgpu.jobs import build_jobs
 from cloudgpu.lock import FileLock, LockError
 from cloudgpu.models import GpuOffer, filter_offers
@@ -610,6 +618,53 @@ def build_parser() -> argparse.ArgumentParser:
     )
     find.add_argument("--json", action="store_true")
 
+    grab = subparsers.add_parser(
+        "grab", help="AutoDL 抢卡（默认只输出计划）"
+    )
+    grab.add_argument("--config", required=True)
+    grab.add_argument("--target", required=True)
+    grab.add_argument(
+        "action",
+        nargs="?",
+        choices=["reset"],
+        default=None,
+        help="reset: 清理无阻塞订单的抢卡状态",
+    )
+    grab.add_argument(
+        "--image", default=None, metavar="ID",
+        help="下单镜像 ID（也可在 target.grab.image 配置）",
+    )
+    grab.add_argument(
+        "--count", type=int, default=None, metavar="N",
+        help="同机需要的卡数，默认 1",
+    )
+    grab.add_argument(
+        "--max-hourly", type=float, default=None, metavar="N",
+        help="可接受的每小时总价上限，--execute 必填",
+    )
+    grab.add_argument(
+        "--max-attempts", type=int, default=None, metavar="N",
+        help="最大下单尝试次数，与 --deadline 至少给一个",
+    )
+    grab.add_argument(
+        "--deadline", default=None,
+        help="停止抢卡的 ISO8601 截止时间（需带时区）",
+    )
+    grab.add_argument(
+        "--interval", type=float, default=None,
+        metavar="SECONDS",
+        help="轮询间隔秒数，最小 5",
+    )
+    grab_mode = grab.add_mutually_exclusive_group()
+    grab_mode.add_argument(
+        "--shadow", action="store_true",
+        help="只演练下单流程，不真实提交",
+    )
+    grab_mode.add_argument(
+        "--execute", action="store_true",
+        help="真实抢卡（需要价格上限）",
+    )
+
     tui = subparsers.add_parser(
         "tui", help="Linux 终端监控面板"
     )
@@ -695,6 +750,8 @@ def main(
         return _run_gpugeek(args, adapter=adapter)
     if args.command == "find":
         return _run_find(args, adapters=adapters, env=env)
+    if args.command == "grab":
+        return _run_grab(args, adapter=adapter, env=env)
     if args.command == "tui":
         return _run_tui(args, adapters=adapters, env=env)
     if args.command == "web":
@@ -1987,6 +2044,261 @@ def _run_find(args, *, adapters=None, env=None) -> int:
         )
 
     return 0 if snapshot.targets_ok > 0 else 3
+
+
+def _run_grab(args, *, adapter=None, env=None) -> int:
+    resolved_env = os.environ if env is None else env
+    try:
+        config = load_config(args.config)
+    except ConfigError as exc:
+        print(f"错误: {exc}", file=sys.stderr)
+        return 2
+
+    if getattr(args, "action", None) == "reset":
+        return _run_grab_reset(
+            args.target, env=resolved_env
+        )
+
+    try:
+        options = load_grab_options(
+            config,
+            args.target,
+            image=args.image,
+            count=args.count,
+            max_hourly=args.max_hourly,
+            max_attempts=args.max_attempts,
+            deadline=args.deadline,
+            interval=args.interval,
+        )
+    except ConfigError as exc:
+        print(f"错误: {exc}", file=sys.stderr)
+        return 2
+    except ValueError as exc:
+        print(f"错误: {exc}", file=sys.stderr)
+        return 2
+
+    active = adapter or AutoDLAdapter(env=resolved_env)
+    try:
+        store = OrderStore(resolved_env.get("CLOUDGPU_ORDERS_DB"))
+    except (ValueError, OSError, sqlite3.Error) as exc:
+        print(
+            f"错误: 打开订单台账失败: {exc}", file=sys.stderr
+        )
+        return 2
+
+    if args.shadow:
+        try:
+            grab_store = GrabStore(
+                resolved_env.get("CLOUDGPU_GRAB_DB")
+            )
+            return run_shadow(
+                active,
+                store,
+                grab_store,
+                options,
+                lock_path=resolved_env.get(
+                    "CLOUDGPU_GRAB_LOCK"
+                ),
+            )
+        except AuthRequiredError as exc:
+            print(f"错误: {exc}", file=sys.stderr)
+            print(
+                f"提醒: {_credential_hint('autodl')}",
+                file=sys.stderr,
+            )
+            return 2
+        except AuthFailedError:
+            print(
+                "错误: 鉴权失败，需要重新获取凭据。"
+                f"{_credential_hint('autodl')}",
+                file=sys.stderr,
+            )
+            return 5
+        except GrabStoreError as exc:
+            print(
+                f"错误: 抢卡状态库损坏或不可读: {exc}",
+                file=sys.stderr,
+            )
+            return 2
+        except (BuyBlockedError, ValueError) as exc:
+            print(f"错误: {exc}", file=sys.stderr)
+            return 2
+        except AdapterError as exc:
+            print(f"错误: {exc}", file=sys.stderr)
+            return 3
+
+    if args.execute:
+        if options.max_hourly is None or (
+            options.max_attempts is None
+            and options.deadline is None
+        ):
+            print(
+                "错误: --execute 需要 --max-hourly 以及 "
+                "--max-attempts 或 --deadline",
+                file=sys.stderr,
+            )
+            return 2
+        target_config = next(
+            (
+                item
+                for item in config.targets
+                if item.name == args.target
+            ),
+            None,
+        )
+        notify_names = (
+            target_config.notify
+            if target_config is not None
+            and target_config.notify is not None
+            else config.notify
+        )
+        try:
+            notifier = CompositeNotifier(
+                build_notifiers(
+                    notify_names,
+                    env=resolved_env,
+                )
+            )
+        except NotifierConfigError as exc:
+            print(f"错误: {exc}", file=sys.stderr)
+            return 2
+        try:
+            grab_store = GrabStore(
+                resolved_env.get("CLOUDGPU_GRAB_DB")
+            )
+            return run_execute(
+                active,
+                store,
+                grab_store,
+                options,
+                notifier=notifier,
+                lock_path=resolved_env.get(
+                    "CLOUDGPU_GRAB_LOCK"
+                ),
+            )
+        except (GrabStoreError, ValueError) as exc:
+            print(
+                f"错误: 抢卡状态或订单台账损坏: {exc}",
+                file=sys.stderr,
+            )
+            return 2
+        except sqlite3.Error as exc:
+            print(
+                f"错误: 读取订单台账失败: {exc}",
+                file=sys.stderr,
+            )
+            return 2
+
+    try:
+        plan = plan_grab(active, store, options)
+    except AuthRequiredError as exc:
+        print(f"错误: {exc}", file=sys.stderr)
+        return 2
+    except AuthFailedError:
+        print(
+            "错误: 鉴权失败，需要重新获取凭据。"
+            f"{_credential_hint('autodl')}",
+            file=sys.stderr,
+        )
+        return 5
+    except (BuyBlockedError, ValueError) as exc:
+        print(f"错误: {exc}", file=sys.stderr)
+        return 2
+    except NoCandidateError as exc:
+        print(f"错误: {exc}", file=sys.stderr)
+        return 3
+    except AdapterError as exc:
+        print(f"错误: {exc}", file=sys.stderr)
+        return 3
+
+    _print_grab_plan(plan, options)
+    return 0
+
+
+def _run_grab_reset(target, *, env=None) -> int:
+    """清理抢卡状态；只要存在关联订单就拒绝，且绝不删除订单记录。"""
+    env = os.environ if env is None else env
+    lock_path = env.get("CLOUDGPU_GRAB_LOCK")
+    if lock_path:
+        lock_path = Path(lock_path).expanduser()
+    else:
+        lock_path = Path("~/.cloudgpu/grab.lock").expanduser()
+    lock = FileLock(lock_path)
+    try:
+        lock.acquire()
+    except LockError as exc:
+        print(f"错误: {exc}", file=sys.stderr)
+        return 4
+    try:
+        try:
+            grab_store = GrabStore(env.get("CLOUDGPU_GRAB_DB"))
+            order_store = OrderStore(
+                env.get("CLOUDGPU_ORDERS_DB")
+            )
+            run = grab_store.load(target)
+        except (GrabStoreError, ValueError, OSError, sqlite3.Error) as exc:
+            print(
+                f"错误: 抢卡状态或订单台账损坏: {exc}",
+                file=sys.stderr,
+            )
+            return 2
+        if run is None:
+            print(f"target {target} 没有抢卡状态")
+            return 0
+
+        matches = [
+            row
+            for row in order_store.all()
+            if (
+                run.order_id is not None
+                and row["id"] == run.order_id
+            )
+            or (
+                run.instance_name is not None
+                and row["instance_name"] == run.instance_name
+            )
+        ]
+        # 只有能确定“平台没有创建实例”的终态才允许清理；
+        # created/unknown/submitting 一律拒绝，避免丢掉待核对线索。
+        definitive = {"rejected", "sold_out", "not_created"}
+        if matches and not all(
+            row["status"] in definitive for row in matches
+        ):
+            ids = ", ".join(str(row["id"]) for row in matches)
+            print(
+                f"错误: 存在关联订单 {ids}，不能重置抢卡状态；"
+                "订单记录不会被删除",
+                file=sys.stderr,
+            )
+            return 4
+
+        grab_store.delete(target)
+        print(f"已清理 target {target} 的抢卡状态")
+        return 0
+    finally:
+        lock.release()
+
+
+def _print_grab_plan(plan, options) -> None:
+    print("plan: 未提交订单，未写入订单或抢卡状态")
+    print(f"target  {options.target}")
+    print(f"机器    {plan.offer.machine_id}")
+    print(f"地区    {plan.offer.region or options.region}")
+    print(f"GPU     {plan.gpu_model} × {plan.count}")
+    print(f"镜像    {plan.image.id}")
+    print(f"小时价  ¥{plan.quote.hourly_total:.2f}")
+    if options.max_hourly is not None:
+        print(f"上限    ¥{options.max_hourly:.2f}/小时")
+    print(f"实例名  {plan.instance_name}")
+    print(f"间隔    {options.interval:g}s")
+    if options.max_attempts is not None:
+        print(f"次数    {options.max_attempts}")
+    if options.deadline is not None:
+        print(
+            "截止    "
+            + options.deadline.strftime("%Y-%m-%dT%H:%M:%SZ")
+        )
+    print("提示: 加 --shadow 演练，加 --execute 真实提交")
 
 
 def _print_find_table(items) -> None:

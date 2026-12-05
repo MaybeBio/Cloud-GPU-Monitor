@@ -47,6 +47,16 @@ def make_adapter(payload, token="tok"):
     return adapter, calls
 
 
+class CapabilityTests(unittest.TestCase):
+    def test_declares_purchase_instances_stop_and_ttl(self):
+        caps = GongjiAdapter(token="x").capabilities
+        self.assertFalse(caps.read_only)
+        self.assertTrue(caps.purchase)
+        self.assertTrue(caps.instances)
+        self.assertTrue(caps.stop)
+        self.assertTrue(caps.ttl)
+
+
 class TokenTests(unittest.TestCase):
     def test_token_precedence(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -67,6 +67,8 @@ class FakeGongji:
 
     def list_resources(self, **kwargs):
         self.calls.append(kwargs)
+        if self.error == "token":
+            raise AuthRequiredError("缺少共绩 token。gongji.token")
         return [
             GpuOffer(
                 platform="gongji",
@@ -471,11 +473,11 @@ class ConfigWatchCliTests(unittest.TestCase):
             payload = json.loads(out)
             self.assertEqual(payload["jobs"][0]["name"], "gongji-4090")
             self.assertEqual(len(payload["jobs"][0]["events"]), 1)
-            self.assertEqual(fake.token_calls, 1)
+            self.assertEqual(fake.token_calls, 0)
             self.assertEqual(fake.calls[0]["gpu_model"], "4090")
             self.assertEqual(fake.calls[0]["region"], "广东")
 
-    def test_gongji_missing_token_exit_two(self):
+    def test_gongji_missing_token_is_target_failure_exit_three(self):
         with tempfile.TemporaryDirectory() as tmp:
             config = write_gongji_config(
                 tmp, Path(tmp) / "state.json"
@@ -484,8 +486,58 @@ class ConfigWatchCliTests(unittest.TestCase):
                 ["watch", "--config", str(config), "--once"],
                 {"gongji": FakeGongji(error="token")},
             )
-            self.assertEqual(code, 2)
+            self.assertEqual(code, 3)
             self.assertIn("gongji.token", err)
+
+    def test_bad_target_does_not_stop_good_target(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "config.json"
+            path.write_text(
+                json.dumps(
+                    {
+                        "interval": 30,
+                        "jitter": 5,
+                        "state_file": str(Path(tmp) / "state.json"),
+                        "notify": ["terminal"],
+                        "targets": [
+                            {
+                                "name": "gongji",
+                                "platform": "gongji",
+                                "gpu": "4090",
+                                "region": "广东",
+                            },
+                            {
+                                "name": "mornai",
+                                "platform": "mornai",
+                                "gpu": ["4090"],
+                            },
+                        ],
+                    },
+                    ensure_ascii=False,
+                ),
+                encoding="utf-8",
+            )
+            code, out, _ = run_cli(
+                [
+                    "watch", "--config", str(path),
+                    "--once", "--json", "--quiet",
+                ],
+                {
+                    "gongji": FakeGongji(error="token"),
+                    "mornai": FakeMornAI(),
+                },
+            )
+            self.assertEqual(code, 0)
+            payload = json.loads(out)
+            jobs = {job["name"]: job for job in payload["jobs"]}
+            self.assertEqual(
+                [e["kind"] for e in jobs["gongji"]["events"]],
+                ["failure"],
+            )
+            self.assertEqual(
+                [e["kind"] for e in jobs["mornai"]["events"]],
+                ["available"],
+            )
 
     def test_matpool_config_once_json(self):
         with tempfile.TemporaryDirectory() as tmp:
