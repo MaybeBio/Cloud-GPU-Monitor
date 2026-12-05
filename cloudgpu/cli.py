@@ -38,6 +38,7 @@ from cloudgpu.errors import (
     OrderUncertainError,
     TaskRejectedError,
     TaskUncertainError,
+    safe_error_text,
 )
 from cloudgpu.gongji_deploy import (
     DeployBlockedError,
@@ -898,7 +899,7 @@ def _run_config_watch(
             print(f"错误: {exc}", file=sys.stderr)
             return 3
         except AdapterError as exc:
-            print(f"错误: {exc}", file=sys.stderr)
+            print(f"错误: {safe_error_text(exc)}", file=sys.stderr)
             return 3
         except ValueError as exc:
             print(f"错误: {exc}", file=sys.stderr)
@@ -2124,7 +2125,7 @@ def _run_grab(args, *, adapter=None, env=None) -> int:
             print(f"错误: {exc}", file=sys.stderr)
             return 2
         except AdapterError as exc:
-            print(f"错误: {exc}", file=sys.stderr)
+            print(f"错误: {safe_error_text(exc)}", file=sys.stderr)
             return 3
 
     if args.execute:

@@ -699,6 +699,28 @@ class ShadowModeTests(unittest.TestCase):
         self.assertEqual(row.phase, "waiting")
         self.assertEqual(row.consecutive_errors, 1)
 
+    def test_shadow_stderr_does_not_echo_raw_adapter_error(self):
+        adapter = FakeAdapter()
+
+        def fail(**kwargs):
+            raise AdapterError("secret-token-value")
+
+        adapter.search_candidates = fail
+        err = io.StringIO()
+        with redirect_stderr(err):
+            run_shadow(
+                adapter,
+                self.order_store(),
+                self.grab_store(),
+                self.options(),
+                sleeper=lambda seconds: None,
+                max_cycles=1,
+                lock_path=self.dir / "grab.lock",
+            )
+        output = err.getvalue()
+        self.assertIn("AdapterError", output)
+        self.assertNotIn("secret-token-value", output)
+
     def test_shadow_no_candidate_writes_waiting(self):
         adapter = FakeAdapter()
         adapter.candidates = []
@@ -850,6 +872,26 @@ class ExecuteModeTests(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertEqual(adapter.write_calls, [])
         self.assertEqual(orders.all(), [])
+
+    def test_execute_stderr_does_not_echo_raw_adapter_error(self):
+        adapter = FakeAdapter()
+
+        def fail(**kwargs):
+            raise AdapterError("secret-token-value")
+
+        adapter.search_candidates = fail
+        err = io.StringIO()
+        with redirect_stderr(err):
+            self.execute(
+                adapter,
+                self.order_store(),
+                self.grab_store(),
+                self.options(max_attempts=1),
+                max_cycles=1,
+            )
+        output = err.getvalue()
+        self.assertIn("AdapterError", output)
+        self.assertNotIn("secret-token-value", output)
 
     def test_execute_success_writes_created_and_success(self):
         adapter = FakeAdapter()
@@ -2096,7 +2138,7 @@ class ExecuteModeTests(unittest.TestCase):
         self._resume_run(store, phase="review")
 
         def fail(*, name=""):
-            raise OrderUncertainError("broken")
+            raise OrderUncertainError("secret-token-value")
 
         adapter = FakeAdapter()
         adapter.list_instances = fail
@@ -2113,7 +2155,8 @@ class ExecuteModeTests(unittest.TestCase):
         self.assertEqual(len(notifier.events), 1)
         event = notifier.events[0]
         self.assertEqual(event.kind, "review")
-        self.assertIn("按实例名核对失败: broken", event.body)
+        self.assertIn("OrderUncertainError", event.body)
+        self.assertNotIn("secret-token-value", event.body)
         self.assertIn(
             "cloudgpu autodl orders --reconcile", event.body
         )
