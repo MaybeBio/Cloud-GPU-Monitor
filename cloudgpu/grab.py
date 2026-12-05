@@ -46,7 +46,7 @@ class GrabOptions:
 
 
 def load_grab_options(
-    config, target_name: str, **overrides
+    config, target_name: str, *, now=None, **overrides
 ) -> GrabOptions:
     target = _find_target(config, target_name)
     if target.platform != "autodl":
@@ -109,6 +109,13 @@ def load_grab_options(
         overrides, "deadline", grab.get("deadline")
     )
     deadline = _parse_deadline(deadline)
+    if deadline is not None:
+        current = _as_utc(now()) if now is not None else _utcnow()
+        if deadline <= current:
+            raise ValueError(
+                "deadline 已过期，必须在启动时晚于当前时间: "
+                f"{deadline.isoformat()}"
+            )
 
     interval = _pick(
         overrides, "interval", grab.get("interval", 15)
@@ -191,26 +198,65 @@ def run_shadow(
     clock=None,
     random_func=random.random,
     max_cycles=None,
+    lock_path=None,
 ) -> int:
-    """只读演练：每轮规划候选并记录看到的状态，绝不下单。"""
+    """只读演练：每轮规划候选并记录看到的状态，绝不下单。
+
+    影子模式不能覆盖已经进入提交/待核对/完成/暂停的记录，也
+    不能消耗 execute 的尝试预算。phase 只会在允许进入时写回
+    waiting；拒绝时不改动现有记录。
+    """
     clock = clock or _utcnow
-    cycles = 0
+    if lock_path is None:
+        lock_path = Path("~/.cloudgpu/grab.lock").expanduser()
+    else:
+        lock_path = Path(lock_path).expanduser()
+    lock = FileLock(lock_path)
     try:
-        while max_cycles is None or cycles < max_cycles:
-            cycles += 1
-            _shadow_cycle(
-                adapter,
-                order_store,
-                grab_store,
-                options,
-                clock=clock,
+        lock.acquire()
+    except LockError as exc:
+        print(f"错误: {exc}", file=sys.stderr)
+        return 4
+    try:
+        existing = grab_store.load(options.target)
+        if existing is not None and (
+            existing.phase
+            in ("success", "review", "submitting", "paused")
+            or existing.attempts > 0
+        ):
+            print(
+                "错误: 当前抢卡状态为 "
+                f"{existing.phase}（attempts={existing.attempts}），"
+                "不能进入 shadow；请先处理或 reset",
+                file=sys.stderr,
             )
-            if max_cycles is not None and cycles >= max_cycles:
-                break
-            sleeper(options.interval + _jitter(random_func))
-    except KeyboardInterrupt:
-        print("shadow: 已停止")
-    return 0
+            return 4
+        cycles = 0
+        try:
+            while (
+                max_cycles is None or cycles < max_cycles
+            ):
+                cycles += 1
+                _shadow_cycle(
+                    adapter,
+                    order_store,
+                    grab_store,
+                    options,
+                    clock=clock,
+                )
+                if (
+                    max_cycles is not None
+                    and cycles >= max_cycles
+                ):
+                    break
+                sleeper(
+                    options.interval + _jitter(random_func)
+                )
+        except KeyboardInterrupt:
+            print("shadow: 已停止")
+        return 0
+    finally:
+        lock.release()
 
 
 def _shadow_cycle(
@@ -223,14 +269,34 @@ def _shadow_cycle(
     order_id = existing.order_id if existing else None
     last_machine = existing.last_machine if existing else None
     last_price = existing.last_price if existing else None
+    # 影子模式保留 attempts，绝不清零 execute 的尝试预算。
+    attempts = existing.attempts if existing else 0
+    consecutive_errors = (
+        existing.consecutive_errors if existing else 0
+    )
     try:
         plan = plan_grab(adapter, order_store, options)
+    except AuthFailedError:
+        # 认证失败仍需向上传递，由 CLI 以退出码 5 处理。
+        raise
+    except AdapterError as exc:
+        consecutive_errors += 1
+        message = (
+            f"shadow: 查询失败({consecutive_errors}): {exc}"
+        )
+        print(
+            f"shadow {now} target={options.target} "
+            f"查询失败({consecutive_errors}): {exc}",
+            file=sys.stderr,
+        )
     except NoCandidateError:
+        consecutive_errors = 0
         message = "shadow: 暂无候选机器"
         print(
             f"shadow {now} target={options.target} 无候选"
         )
     else:
+        consecutive_errors = 0
         last_machine = plan.offer.machine_id
         last_price = plan.quote.hourly_total
         message = (
@@ -256,8 +322,8 @@ def _shadow_cycle(
             image_id=options.image_id,
             count=options.count,
             max_hourly=options.max_hourly,
-            attempts=0,
-            consecutive_errors=0,
+            attempts=attempts,
+            consecutive_errors=consecutive_errors,
             last_machine=last_machine,
             last_price=last_price,
             message=message,
@@ -282,6 +348,14 @@ def run_execute(
 ) -> int:
     """受控真实抢卡：加锁、失败关闭，结果不明即转入待核对。"""
     clock = clock or _utcnow
+    if options.deadline is not None and (
+        _as_utc(clock()) >= options.deadline
+    ):
+        print(
+            "错误: deadline 已过期，必须在启动时晚于当前时间",
+            file=sys.stderr,
+        )
+        return 2
     if options.max_hourly is None or (
         options.max_attempts is None
         and options.deadline is None
@@ -396,15 +470,26 @@ def _execute_loop(
         return 0
 
     attempts = existing.attempts if existing else 0
+    consecutive_errors = (
+        existing.consecutive_errors if existing else 0
+    )
     created_at = existing.created_at if existing else None
     instance_name = existing.instance_name if existing else None
     order_id = existing.order_id if existing else None
     last_machine = existing.last_machine if existing else None
     last_price = existing.last_price if existing else None
 
-    def save(phase, message, *, attempts_value=None, **fields):
+    def save(
+        phase,
+        message,
+        *,
+        attempts_value=None,
+        consecutive_errors_value=None,
+        **fields,
+    ):
         values = dict(
             attempts=attempts,
+            consecutive_errors=consecutive_errors,
             instance_name=instance_name,
             order_id=order_id,
             last_machine=last_machine,
@@ -413,6 +498,10 @@ def _execute_loop(
         values.update(fields)
         if attempts_value is not None:
             values["attempts"] = attempts_value
+        if consecutive_errors_value is not None:
+            values["consecutive_errors"] = (
+                consecutive_errors_value
+            )
         _save_run(
             grab_store,
             options,
@@ -470,6 +559,7 @@ def _execute_loop(
         try:
             plan = plan_grab(adapter, order_store, options)
         except NoCandidateError:
+            consecutive_errors = 0
             save("waiting", "暂无候选机器")
             if max_cycles is not None and cycles >= max_cycles:
                 break
@@ -489,13 +579,51 @@ def _execute_loop(
             _notify(notifier, _paused_event())
             return 5
         except AdapterError as exc:
-            save("paused", f"查询失败: {exc}")
-            print(f"错误: {exc}", file=sys.stderr)
-            return 3
+            consecutive_errors += 1
+            message = (
+                "查询失败 "
+                f"({consecutive_errors}/3): {exc}"
+            )
+            if consecutive_errors >= 3:
+                save(
+                    "paused",
+                    "查询连续失败 3 次，已暂停: "
+                    f"{exc}",
+                    consecutive_errors_value=(
+                        consecutive_errors
+                    ),
+                )
+                print(
+                    "错误: 查询连续失败 3 次，已暂停: "
+                    f"{exc}",
+                    file=sys.stderr,
+                )
+                _notify(
+                    notifier,
+                    _query_paused_event(
+                        "查询连续失败 3 次，已暂停"
+                    ),
+                )
+                return 3
+            save(
+                "waiting",
+                message,
+                consecutive_errors_value=consecutive_errors,
+            )
+            print(f"错误: {message}", file=sys.stderr)
+            if max_cycles is not None and cycles >= max_cycles:
+                break
+            backoff = options.interval * (
+                2 ** (consecutive_errors - 1)
+            )
+            sleeper(backoff + _jitter(random_func))
+            continue
         except ValueError as exc:
             print(f"错误: {exc}", file=sys.stderr)
             return 2
 
+        # 规划成功即清零连续查询错误计数。
+        consecutive_errors = 0
         attempts += 1
         instance_name = plan.instance_name
         last_machine = plan.offer.machine_id
@@ -1068,6 +1196,7 @@ def _save_run(
     last_price,
     created_at,
     clock,
+    consecutive_errors=0,
 ) -> None:
     now = _iso_now(clock)
     if created_at is None:
@@ -1082,7 +1211,7 @@ def _save_run(
             count=options.count,
             max_hourly=options.max_hourly,
             attempts=attempts,
-            consecutive_errors=0,
+            consecutive_errors=consecutive_errors,
             last_machine=last_machine,
             last_price=last_price,
             message=message,
@@ -1202,6 +1331,10 @@ def _paused_event() -> AlertEvent:
         f"{_credential_hint('autodl')}"
     )
     return AlertEvent("paused", "AutoDL 抢卡已暂停", body)
+
+
+def _query_paused_event(reason) -> AlertEvent:
+    return AlertEvent("paused", "AutoDL 抢卡已暂停", reason)
 
 
 def _stopped_event(options, reason) -> AlertEvent:

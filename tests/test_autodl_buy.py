@@ -385,6 +385,78 @@ class BuyServiceTests(unittest.TestCase):
         )
         self.assertEqual(store.blocking(), [])
 
+    def test_execute_auth_failure_does_not_persist_secret(self):
+        token = "secret-token-value"
+        adapter, store = self.make()
+        adapter.create_error = AuthFailedError(token)
+        plan = prepare_buy(
+            adapter,
+            store,
+            gpu_model="RTX 4090",
+            count=1,
+            image_id="base:img",
+            max_hourly=5,
+            clock=clock(),
+        )
+        with self.assertRaises(AuthFailedError):
+            execute_buy(
+                adapter, store, plan, max_hourly=5, clock=clock()
+            )
+        rows = store.all()
+        self.assertEqual(rows[0]["status"], "rejected")
+        self.assertNotIn(token, rows[0]["error"] or "")
+        row = store.get(rows[0]["id"])
+        self.assertNotIn(token, str(row))
+        self.assertIn("鉴权失败", row["error"])
+
+    def test_execute_uncertain_does_not_persist_adapter_text(self):
+        token = "secret-token-value"
+        adapter, store = self.make()
+        adapter.create_error = OrderUncertainError(token)
+        plan = prepare_buy(
+            adapter,
+            store,
+            gpu_model="RTX 4090",
+            count=1,
+            image_id="base:img",
+            max_hourly=5,
+            clock=clock(),
+        )
+        with self.assertRaises(OrderUncertainError):
+            execute_buy(
+                adapter, store, plan, max_hourly=5, clock=clock()
+            )
+        row = store.all()[0]
+        self.assertEqual(row["status"], "unknown")
+        self.assertNotIn(token, row["error"] or "")
+        self.assertNotIn(token, str(store.get(row["id"])))
+
+    def test_execute_rejection_does_not_persist_adapter_text(self):
+        token = "secret-token-value"
+        adapter, store = self.make()
+        adapter.create_error = OrderRejectedError(
+            token, kind="sold_out", code="MachineGpuNumUpdateFailed"
+        )
+        plan = prepare_buy(
+            adapter,
+            store,
+            gpu_model="RTX 4090",
+            count=1,
+            image_id="base:img",
+            max_hourly=5,
+            clock=clock(),
+        )
+        with self.assertRaises(OrderRejectedError):
+            execute_buy(
+                adapter, store, plan, max_hourly=5, clock=clock()
+            )
+        row = store.all()[0]
+        self.assertEqual(row["status"], "sold_out")
+        self.assertNotIn(token, row["error"] or "")
+        self.assertIn(
+            "MachineGpuNumUpdateFailed", row["error"]
+        )
+
     def test_execute_uses_original_region(self):
         from dataclasses import replace
 

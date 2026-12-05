@@ -200,14 +200,14 @@ class GrabCliTests(unittest.TestCase):
                 "--max-hourly", "6",
                 "--max-attempts", "3",
                 "--interval", "20",
-                "--deadline", "2026-12-06T00:00:00Z",
+                "--deadline", "2999-01-01T00:00:00Z",
             ),
             fake,
             self.env,
         )
         self.assertEqual(code, 0, out)
         self.assertIn("2", out)
-        self.assertIn("2026-12-06", out)
+        self.assertIn("2999-01-01", out)
 
     def test_plan_requires_machine_scope(self):
         fake = self.make(region_config())
@@ -383,6 +383,56 @@ class GrabCliTests(unittest.TestCase):
         self.assertIn("--max-attempts", err)
         self.assertEqual(fake.created, [])
 
+    def test_execute_expired_deadline_exit_two(self):
+        fake = self.make(
+            machine_config(
+                grab={"image": "base:img", "max_hourly": 5}
+            )
+        )
+        code, _, err = run_cli(
+            self.args(
+                "--execute",
+                "--max-attempts", "1",
+                "--deadline", "2020-01-01T00:00:00Z",
+            ),
+            fake,
+            self.env,
+        )
+        self.assertEqual(code, 2)
+        self.assertIn("过期", err)
+        self.assertEqual(fake.created, [])
+
+    def test_corrupt_grab_db_exit_two(self):
+        fake = self.make(
+            machine_config(
+                grab={"image": "base:img", "max_hourly": 5}
+            )
+        )
+        Path(self.grab_db).write_bytes(b"not a sqlite database")
+        code, _, err = run_cli(
+            self.args("--execute", "--max-attempts", "1"),
+            fake,
+            self.env,
+        )
+        self.assertEqual(code, 2)
+        self.assertIn("损坏", err)
+        self.assertEqual(fake.created, [])
+
+    def test_shadow_lock_held_exit_four(self):
+        fake = self.make(
+            machine_config(
+                grab={"image": "base:img", "max_hourly": 5}
+            )
+        )
+        lock = Path(self.env["CLOUDGPU_GRAB_LOCK"])
+        with FileLock(lock):
+            code, _, err = run_cli(
+                self.args("--shadow"), fake, self.env
+            )
+        self.assertEqual(code, 4)
+        self.assertEqual(fake.created, [])
+        self.assertIsNone(GrabStore(self.grab_db).load("a"))
+
     def test_execute_submits_once(self):
         fake = self.make(
             machine_config(
@@ -531,6 +581,91 @@ class GrabCliTests(unittest.TestCase):
             )
         self.assertEqual(code, 4)
         self.assertIn("另一个监控进程", err)
+        self.assertIsNotNone(GrabStore(self.grab_db).load("a"))
+
+    def test_grab_reset_allows_definitive_non_creation(self):
+        fake = self.make(
+            machine_config(
+                grab={"image": "base:img", "max_hourly": 5}
+            )
+        )
+        orders = OrderStore(self.db)
+        order_id = orders.create_intent(
+            instance_name="grab-sold",
+            machine_id="m-1",
+            gpu_model="RTX 4090",
+            gpu_count=1,
+            image_id="base:img",
+            hourly_total=4.2,
+        )
+        orders.mark_status(order_id, "sold_out", "sold")
+        GrabStore(self.grab_db).save(
+            GrabRun(
+                target="a",
+                phase="review",
+                instance_name="grab-sold",
+                order_id=order_id,
+                image_id="base:img",
+                count=1,
+                max_hourly=5.0,
+                attempts=1,
+                consecutive_errors=0,
+                last_machine="m-1",
+                last_price=4.2,
+                message="",
+                created_at="2026-12-05T00:00:00Z",
+                updated_at="2026-12-05T00:00:00Z",
+            )
+        )
+        code, _, err = run_cli(
+            self.args("reset"), fake, self.env
+        )
+        self.assertEqual(code, 0, err)
+        self.assertIsNone(GrabStore(self.grab_db).load("a"))
+        rows = OrderStore(self.db).all()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["status"], "sold_out")
+
+    def test_grab_reset_refuses_unknown_order(self):
+        fake = self.make(
+            machine_config(
+                grab={"image": "base:img", "max_hourly": 5}
+            )
+        )
+        orders = OrderStore(self.db)
+        order_id = orders.create_intent(
+            instance_name="grab-unknown",
+            machine_id="m-1",
+            gpu_model="RTX 4090",
+            gpu_count=1,
+            image_id="base:img",
+            hourly_total=4.2,
+        )
+        order = orders.get(order_id)
+        orders.mark_status(order_id, "unknown", order["error"])
+        GrabStore(self.grab_db).save(
+            GrabRun(
+                target="a",
+                phase="review",
+                instance_name="grab-unknown",
+                order_id=order_id,
+                image_id="base:img",
+                count=1,
+                max_hourly=5.0,
+                attempts=1,
+                consecutive_errors=0,
+                last_machine="m-1",
+                last_price=4.2,
+                message="",
+                created_at="2026-12-05T00:00:00Z",
+                updated_at="2026-12-05T00:00:00Z",
+            )
+        )
+        code, _, err = run_cli(
+            self.args("reset"), fake, self.env
+        )
+        self.assertEqual(code, 4)
+        self.assertIn("关联订单", err)
         self.assertIsNotNone(GrabStore(self.grab_db).load("a"))
 
     def test_grab_reset_clears_when_no_matching_order(self):

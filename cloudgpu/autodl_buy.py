@@ -219,19 +219,34 @@ def execute_buy(
         )
     except OrderRejectedError as exc:
         if hold_for_review:
-            store.mark_status(order_id, "unknown", str(exc))
+            store.mark_status(
+                order_id,
+                "unknown",
+                _ledger_error_text(exc),
+            )
             exc.order_id = order_id
             raise
         status = (
             "sold_out" if exc.kind == "sold_out" else "rejected"
         )
-        store.mark_status(order_id, status, str(exc))
+        store.mark_status(
+            order_id, status, _ledger_error_text(exc)
+        )
         raise
     except AuthFailedError as exc:
-        store.mark_status(order_id, "rejected", str(exc))
+        # 台账可能被日志/备份带走，绝不写入适配器返回的原文。
+        store.mark_status(
+            order_id,
+            "rejected",
+            "鉴权失败，订单未提交",
+        )
         raise
     except OrderUncertainError as exc:
-        store.mark_status(order_id, "unknown", str(exc))
+        store.mark_status(
+            order_id,
+            "unknown",
+            _ledger_error_text(exc),
+        )
         if hold_for_review:
             exc.order_id = order_id
         raise
@@ -264,6 +279,27 @@ def reconcile_orders(adapter, store) -> list:
         if match is not None:
             store.mark_created(order["id"], match.uuid)
     return store.all()
+
+
+def _ledger_error_text(exc) -> str:
+    """生成可安全落盘的错误文本。
+
+    只使用异常自带的 kind/code 等非敏感字段，绝不复用异常
+    消息原文，避免平台响应把 token/Cookie 带进订单台账。
+    """
+    if isinstance(exc, AuthFailedError):
+        return "鉴权失败，订单未提交"
+    if isinstance(exc, OrderUncertainError):
+        return "下单结果不明，订单待核对"
+    if isinstance(exc, OrderRejectedError):
+        kind = getattr(exc, "kind", None) or "rejected"
+        code = getattr(exc, "code", None)
+        label = "库存不足" if kind == "sold_out" else "平台拒绝"
+        text = f"下单被拒绝（{label}）"
+        if code:
+            text = f"下单被拒绝（{label}，{code}）"
+        return text
+    return "下单失败"
 
 
 def _constraint_filters(constraints) -> dict:

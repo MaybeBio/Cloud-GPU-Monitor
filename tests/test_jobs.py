@@ -351,6 +351,33 @@ class BuildJobsTests(unittest.TestCase):
         self.assertEqual(gs.calls[0][1]["region"], "西北")
         self.assertEqual(gs.calls[0][1]["max_price"], 3.0)
 
+    def test_notifier_build_failure_only_breaks_that_target(self):
+        def builder(names):
+            if "broken" in names:
+                raise RuntimeError("missing webhook env")
+            return RecordingNotifier(names)
+
+        jobs = build_jobs(
+            config(
+                [
+                    target(
+                        "bad",
+                        "mornai",
+                        notify=("broken",),
+                        gpu=("4090",),
+                    ),
+                    target("good", "mornai", gpu=("4090",)),
+                ]
+            ),
+            adapters={"mornai": FakeMornAI()},
+            notifier_builder=builder,
+        )
+        self.assertEqual(len(jobs), 2)
+        self.assertIsInstance(jobs[0], BrokenWatchJob)
+        self.assertIsInstance(jobs[0].error, AdapterError)
+        self.assertNotIsInstance(jobs[1], BrokenWatchJob)
+        self.assertEqual(jobs[1].notifier.names, ("terminal",))
+
     def test_target_notify_override(self):
         jobs, built = self.make_jobs(
             [

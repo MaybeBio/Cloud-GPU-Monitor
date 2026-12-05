@@ -153,7 +153,14 @@ def build_jobs(
             if notify_override is not None
             else (target.notify or config.notify)
         )
-        notifier = notifier_for(names)
+        try:
+            notifier = notifier_for(names)
+        except Exception as exc:
+            # 单个 target 的通知渠道缺失不能拖垮整个 watch。
+            jobs.append(
+                _broken_job_for_target(target, config, exc)
+            )
+            continue
         jobs.append(
             build_job_for_target(
                 target,
@@ -164,6 +171,37 @@ def build_jobs(
             )
         )
     return jobs
+
+
+def _broken_job_for_target(target, config, exc) -> BrokenWatchJob:
+    platform = target.platform
+    try:
+        kinds, gpu, min_free, machine = _target_shape(target)
+    except Exception:
+        kinds, gpu, min_free, machine = (), (), 1, ()
+    token_file = config.platforms.get(platform, {}).get(
+        "token_file"
+    )
+    error = exc
+    if not isinstance(error, AdapterError):
+        wrapped = AdapterError(
+            f"{target.name} 通知构造失败: {exc}"
+        )
+        wrapped.__cause__ = exc
+        error = wrapped
+    return BrokenWatchJob(
+        name=target.name,
+        platform=platform,
+        kinds=kinds,
+        gpu_patterns=gpu,
+        min_free=min_free,
+        error=error,
+        machine_ids=machine,
+        credential_hint=_credential_hint(
+            platform, token_file=token_file
+        ),
+        notifier=None,
+    )
 
 
 def _build_job(target, adapter, notifier, token_file) -> WatchJob:

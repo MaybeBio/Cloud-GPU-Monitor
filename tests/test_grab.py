@@ -259,7 +259,7 @@ class GrabOptionsTests(unittest.TestCase):
             max_hourly=7,
             max_attempts=2,
             interval=20,
-            deadline="2026-12-06T00:00:00Z",
+            deadline="2999-01-01T00:00:00Z",
         )
         self.assertEqual(options.image_id, "other:img")
         self.assertEqual(options.count, 4)
@@ -268,7 +268,7 @@ class GrabOptionsTests(unittest.TestCase):
         self.assertEqual(options.interval, 20)
         self.assertEqual(
             options.deadline,
-            datetime(2026, 12, 6, tzinfo=timezone.utc),
+            datetime(2999, 1, 1, tzinfo=timezone.utc),
         )
 
     def test_load_grab_options_requires_machine_scope(self):
@@ -298,6 +298,54 @@ class GrabOptionsTests(unittest.TestCase):
         config = self.build([machine_target()])
         with self.assertRaises(ValueError):
             load_grab_options(config, "a")
+
+    def test_expired_deadline_is_config_error(self):
+        config = self.build(
+            [
+                machine_target(
+                    grab={
+                        "image": "base:img",
+                        "max_hourly": 5,
+                    }
+                )
+            ]
+        )
+        now = lambda: datetime(
+            2026, 12, 5, tzinfo=timezone.utc
+        )
+        with self.assertRaises(ValueError) as ctx:
+            load_grab_options(
+                config,
+                "a",
+                now=now,
+                deadline="2026-12-04T00:00:00Z",
+            )
+        self.assertIn("过期", str(ctx.exception))
+
+    def test_future_deadline_is_accepted(self):
+        config = self.build(
+            [
+                machine_target(
+                    grab={
+                        "image": "base:img",
+                        "max_hourly": 5,
+                    }
+                )
+            ]
+        )
+        now = lambda: datetime(
+            2026, 12, 5, tzinfo=timezone.utc
+        )
+        options = load_grab_options(
+            config,
+            "a",
+            now=now,
+            deadline="2026-12-06T00:00:00Z",
+        )
+        self.assertEqual(
+            options.deadline,
+            datetime(2026, 12, 6, tzinfo=timezone.utc),
+        )
 
     def test_load_grab_options_rejects_unknown_target(self):
         config = self.build(
@@ -462,6 +510,7 @@ class ShadowModeTests(unittest.TestCase):
             self.options(),
             sleeper=lambda seconds: None,
             max_cycles=2,
+            lock_path=self.dir / "grab.lock",
         )
         self.assertEqual(code, 0)
         self.assertEqual(orders.all(), [])
@@ -473,10 +522,63 @@ class ShadowModeTests(unittest.TestCase):
         self.assertEqual(row.last_price, 4.2)
         self.assertIn("m-1", row.message)
 
-    def test_shadow_ignores_existing_attempt_budget(self):
+    def test_shadow_refuses_existing_attempt_budget(self):
         orders = self.order_store()
         store = self.grab_store()
         store.save(self.existing_run(attempts=10))
+        adapter = FakeAdapter()
+        code = run_shadow(
+            adapter,
+            orders,
+            store,
+            self.options(),
+            sleeper=lambda seconds: None,
+            max_cycles=1,
+            lock_path=self.dir / "grab.lock",
+        )
+        self.assertEqual(code, 4)
+        self.assertEqual(adapter.write_calls, [])
+        row = store.load("a")
+        self.assertEqual(row.attempts, 10)
+        self.assertEqual(row.phase, "waiting")
+        self.assertEqual(
+            row.created_at, "2026-12-05T00:00:00Z"
+        )
+
+    def test_shadow_refuses_terminal_or_active_phase(self):
+        for phase in ("success", "review", "submitting", "paused"):
+            with self.subTest(phase=phase):
+                orders = self.order_store()
+                store = self.grab_store()
+                store.save(
+                    self.existing_run(phase=phase, attempts=0)
+                )
+                adapter = FakeAdapter()
+                code = run_shadow(
+                    adapter,
+                    orders,
+                    store,
+                    self.options(),
+                    sleeper=lambda seconds: None,
+                    max_cycles=1,
+                    lock_path=self.dir / "grab.lock",
+                )
+                self.assertEqual(code, 4)
+                self.assertEqual(adapter.write_calls, [])
+                self.assertEqual(store.load("a").phase, phase)
+                self.assertEqual(orders.all(), [])
+
+    def test_shadow_after_success_then_execute_creates_nothing(self):
+        orders = self.order_store()
+        store = self.grab_store()
+        store.save(
+            self.existing_run(
+                phase="success",
+                order_id=7,
+                instance_name="grab-done",
+                attempts=1,
+            )
+        )
         code = run_shadow(
             FakeAdapter(),
             orders,
@@ -484,11 +586,98 @@ class ShadowModeTests(unittest.TestCase):
             self.options(),
             sleeper=lambda seconds: None,
             max_cycles=1,
+            lock_path=self.dir / "grab.lock",
+        )
+        self.assertEqual(code, 4)
+        self.assertEqual(store.load("a").phase, "success")
+
+        adapter = FakeAdapter()
+        code = run_execute(
+            adapter,
+            orders,
+            store,
+            self.options(max_attempts=1),
+            sleeper=lambda seconds: None,
+            max_cycles=1,
+            lock_path=self.dir / "grab.lock",
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(adapter.write_calls, [])
+        self.assertEqual(orders.all(), [])
+        self.assertEqual(store.load("a").phase, "success")
+
+    def test_shadow_lock_contention_returns_four(self):
+        adapter = FakeAdapter()
+        orders = self.order_store()
+        store = self.grab_store()
+        lock_path = self.dir / "grab.lock"
+        with FileLock(lock_path):
+            code = run_shadow(
+                adapter,
+                orders,
+                store,
+                self.options(),
+                sleeper=lambda seconds: None,
+                max_cycles=1,
+                lock_path=lock_path,
+            )
+        self.assertEqual(code, 4)
+        self.assertEqual(adapter.write_calls, [])
+        self.assertIsNone(store.load("a"))
+
+    def test_shadow_continues_after_adapter_error(self):
+        adapter = FakeAdapter()
+        original = adapter.search_candidates
+        calls = {"count": 0}
+
+        def flaky(**kwargs):
+            calls["count"] += 1
+            if calls["count"] == 1:
+                raise AdapterError("network")
+            return original(**kwargs)
+
+        adapter.search_candidates = flaky
+        orders = self.order_store()
+        store = self.grab_store()
+        code = run_shadow(
+            adapter,
+            orders,
+            store,
+            self.options(),
+            sleeper=lambda seconds: None,
+            max_cycles=2,
+            lock_path=self.dir / "grab.lock",
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(adapter.write_calls, [])
+        self.assertEqual(orders.all(), [])
+        row = store.load("a")
+        self.assertEqual(row.phase, "waiting")
+        self.assertEqual(row.consecutive_errors, 0)
+        self.assertEqual(row.last_machine, "m-1")
+
+    def test_shadow_records_consecutive_adapter_errors(self):
+        adapter = FakeAdapter()
+
+        def fail(**kwargs):
+            raise AdapterError("network")
+
+        adapter.search_candidates = fail
+        orders = self.order_store()
+        store = self.grab_store()
+        code = run_shadow(
+            adapter,
+            orders,
+            store,
+            self.options(),
+            sleeper=lambda seconds: None,
+            max_cycles=1,
+            lock_path=self.dir / "grab.lock",
         )
         self.assertEqual(code, 0)
         row = store.load("a")
-        self.assertEqual(row.attempts, 0)
-        self.assertEqual(row.created_at, "2026-12-05T00:00:00Z")
+        self.assertEqual(row.phase, "waiting")
+        self.assertEqual(row.consecutive_errors, 1)
 
     def test_shadow_no_candidate_writes_waiting(self):
         adapter = FakeAdapter()
@@ -502,6 +691,7 @@ class ShadowModeTests(unittest.TestCase):
             self.options(),
             sleeper=lambda seconds: None,
             max_cycles=1,
+            lock_path=self.dir / "grab.lock",
         )
         self.assertEqual(code, 0)
         row = store.load("a")
@@ -524,6 +714,7 @@ class ShadowModeTests(unittest.TestCase):
             sleeper=lambda seconds: None,
             clock=lambda: frozen,
             max_cycles=1,
+            lock_path=self.dir / "grab.lock",
         )
         row = store.load("a")
         self.assertEqual(row.target, "a")
@@ -543,6 +734,7 @@ class ShadowModeTests(unittest.TestCase):
             sleeper=sleeps.append,
             random_func=lambda: 0.5,
             max_cycles=2,
+            lock_path=self.dir / "grab.lock",
         )
         self.assertEqual(sleeps, [10 + 5.0])
 
@@ -556,6 +748,7 @@ class ShadowModeTests(unittest.TestCase):
             self.grab_store(),
             self.options(),
             sleeper=interrupt,
+            lock_path=self.dir / "grab.lock",
         )
         self.assertEqual(code, 0)
         self.assertEqual(
@@ -1545,6 +1738,24 @@ class ExecuteModeTests(unittest.TestCase):
         self.assertEqual(row.attempts, 0)
 
     def test_execute_deadline_already_passed(self):
+        from dataclasses import replace
+
+        adapter = FakeAdapter()
+        options = replace(
+            self.options(max_attempts=1),
+            deadline=datetime(2020, 1, 1, tzinfo=timezone.utc),
+        )
+        code = self.execute(
+            adapter,
+            self.order_store(),
+            self.grab_store(),
+            options,
+            max_cycles=2,
+        )
+        self.assertEqual(code, 2)
+        self.assertEqual(adapter.write_calls, [])
+
+    def test_execute_future_deadline_allows_success(self):
         adapter = FakeAdapter()
         code = self.execute(
             adapter,
@@ -1552,12 +1763,101 @@ class ExecuteModeTests(unittest.TestCase):
             self.grab_store(),
             self.options(
                 max_attempts=1,
-                deadline="2020-01-01T00:00:00Z",
+                deadline="2999-01-01T00:00:00Z",
             ),
-            max_cycles=2,
+            max_cycles=1,
         )
         self.assertEqual(code, 0)
+        self.assertEqual(len(adapter.created), 1)
+
+    def test_execute_retries_transient_query_errors(self):
+        adapter = FakeAdapter()
+        original = adapter.search_candidates
+        calls = {"count": 0}
+
+        def flaky(**kwargs):
+            calls["count"] += 1
+            if calls["count"] <= 2:
+                raise AdapterError("network")
+            return original(**kwargs)
+
+        adapter.search_candidates = flaky
+        fake_time = FakeTime()
+        orders = self.order_store()
+        store = self.grab_store()
+        code = self.execute(
+            adapter,
+            orders,
+            store,
+            self.options(max_attempts=1),
+            max_cycles=5,
+            sleeper=fake_time.sleep,
+            clock=fake_time.clock,
+            random_func=lambda: 0.0,
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(len(adapter.created), 1)
+        self.assertEqual(store.load("a").phase, "success")
+        self.assertEqual(store.load("a").consecutive_errors, 0)
+        self.assertEqual(fake_time.sleeps, [10, 20])
+
+    def test_execute_pauses_after_three_query_errors(self):
+        adapter = FakeAdapter()
+
+        def fail(**kwargs):
+            raise AdapterError("network")
+
+        adapter.search_candidates = fail
+        fake_time = FakeTime()
+        orders = self.order_store()
+        store = self.grab_store()
+        code = self.execute(
+            adapter,
+            orders,
+            store,
+            self.options(max_attempts=1),
+            max_cycles=10,
+            sleeper=fake_time.sleep,
+            clock=fake_time.clock,
+            random_func=lambda: 0.0,
+        )
+        self.assertEqual(code, 3)
         self.assertEqual(adapter.write_calls, [])
+        row = store.load("a")
+        self.assertEqual(row.phase, "paused")
+        self.assertEqual(row.consecutive_errors, 3)
+        self.assertEqual(fake_time.sleeps, [10, 20])
+
+    def test_execute_deadline_exhaustion_sends_stopped(self):
+        from dataclasses import replace
+
+        adapter = FakeAdapter()
+        adapter.candidates = []
+        notifier = RecordingNotifier()
+        fake_time = FakeTime()
+        options = replace(
+            self.options(max_attempts=1),
+            deadline=fake_time.current + timedelta(seconds=5),
+        )
+        code = self.execute(
+            adapter,
+            self.order_store(),
+            self.grab_store(),
+            options,
+            max_cycles=2,
+            notifier=notifier,
+            sleeper=fake_time.sleep,
+            clock=fake_time.clock,
+            random_func=lambda: 0.0,
+        )
+        self.assertEqual(code, 0)
+        stopped = [
+            event
+            for event in notifier.events
+            if event.kind == "stopped"
+        ]
+        self.assertEqual(len(stopped), 1)
+        self.assertIn("截止", stopped[0].body)
 
     def test_execute_success_sends_created_notification(self):
         adapter = FakeAdapter()
@@ -1674,28 +1974,6 @@ class ExecuteModeTests(unittest.TestCase):
         ]
         self.assertEqual(len(stopped), 1)
         self.assertIn("尝试", stopped[0].body)
-
-    def test_execute_deadline_exhaustion_sends_stopped(self):
-        notifier = RecordingNotifier()
-        code = self.execute(
-            FakeAdapter(),
-            self.order_store(),
-            self.grab_store(),
-            self.options(
-                max_attempts=1,
-                deadline="2020-01-01T00:00:00Z",
-            ),
-            max_cycles=2,
-            notifier=notifier,
-        )
-        self.assertEqual(code, 0)
-        stopped = [
-            event
-            for event in notifier.events
-            if event.kind == "stopped"
-        ]
-        self.assertEqual(len(stopped), 1)
-        self.assertIn("截止", stopped[0].body)
 
     def test_notifier_error_does_not_change_exit_code(self):
         notifier = RecordingNotifier(error=RuntimeError("push down"))

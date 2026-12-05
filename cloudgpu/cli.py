@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import sqlite3
 import sys
 from dataclasses import asdict
 from pathlib import Path
@@ -58,7 +59,7 @@ from cloudgpu.grab import (
     run_execute,
     run_shadow,
 )
-from cloudgpu.grab_store import GrabStore
+from cloudgpu.grab_store import GrabStore, GrabStoreError
 from cloudgpu.jobs import build_jobs
 from cloudgpu.lock import FileLock, LockError
 from cloudgpu.models import GpuOffer, filter_offers
@@ -2077,14 +2078,28 @@ def _run_grab(args, *, adapter=None, env=None) -> int:
         return 2
 
     active = adapter or AutoDLAdapter(env=resolved_env)
-    store = OrderStore(resolved_env.get("CLOUDGPU_ORDERS_DB"))
+    try:
+        store = OrderStore(resolved_env.get("CLOUDGPU_ORDERS_DB"))
+    except (ValueError, OSError, sqlite3.Error) as exc:
+        print(
+            f"错误: 打开订单台账失败: {exc}", file=sys.stderr
+        )
+        return 2
 
     if args.shadow:
         try:
             grab_store = GrabStore(
                 resolved_env.get("CLOUDGPU_GRAB_DB")
             )
-            return run_shadow(active, store, grab_store, options)
+            return run_shadow(
+                active,
+                store,
+                grab_store,
+                options,
+                lock_path=resolved_env.get(
+                    "CLOUDGPU_GRAB_LOCK"
+                ),
+            )
         except AuthRequiredError as exc:
             print(f"错误: {exc}", file=sys.stderr)
             return 2
@@ -2095,6 +2110,12 @@ def _run_grab(args, *, adapter=None, env=None) -> int:
                 file=sys.stderr,
             )
             return 5
+        except GrabStoreError as exc:
+            print(
+                f"错误: 抢卡状态库损坏或不可读: {exc}",
+                file=sys.stderr,
+            )
+            return 2
         except (BuyBlockedError, ValueError) as exc:
             print(f"错误: {exc}", file=sys.stderr)
             return 2
@@ -2137,19 +2158,32 @@ def _run_grab(args, *, adapter=None, env=None) -> int:
         except NotifierConfigError as exc:
             print(f"错误: {exc}", file=sys.stderr)
             return 2
-        grab_store = GrabStore(
-            resolved_env.get("CLOUDGPU_GRAB_DB")
-        )
-        return run_execute(
-            active,
-            store,
-            grab_store,
-            options,
-            notifier=notifier,
-            lock_path=resolved_env.get(
-                "CLOUDGPU_GRAB_LOCK"
-            ),
-        )
+        try:
+            grab_store = GrabStore(
+                resolved_env.get("CLOUDGPU_GRAB_DB")
+            )
+            return run_execute(
+                active,
+                store,
+                grab_store,
+                options,
+                notifier=notifier,
+                lock_path=resolved_env.get(
+                    "CLOUDGPU_GRAB_LOCK"
+                ),
+            )
+        except (GrabStoreError, ValueError) as exc:
+            print(
+                f"错误: 抢卡状态或订单台账损坏: {exc}",
+                file=sys.stderr,
+            )
+            return 2
+        except sqlite3.Error as exc:
+            print(
+                f"错误: 读取订单台账失败: {exc}",
+                file=sys.stderr,
+            )
+            return 2
 
     try:
         plan = plan_grab(active, store, options)
@@ -2192,9 +2226,18 @@ def _run_grab_reset(target, *, env=None) -> int:
         print(f"错误: {exc}", file=sys.stderr)
         return 4
     try:
-        grab_store = GrabStore(env.get("CLOUDGPU_GRAB_DB"))
-        order_store = OrderStore(env.get("CLOUDGPU_ORDERS_DB"))
-        run = grab_store.load(target)
+        try:
+            grab_store = GrabStore(env.get("CLOUDGPU_GRAB_DB"))
+            order_store = OrderStore(
+                env.get("CLOUDGPU_ORDERS_DB")
+            )
+            run = grab_store.load(target)
+        except (GrabStoreError, ValueError, OSError, sqlite3.Error) as exc:
+            print(
+                f"错误: 抢卡状态或订单台账损坏: {exc}",
+                file=sys.stderr,
+            )
+            return 2
         if run is None:
             print(f"target {target} 没有抢卡状态")
             return 0
@@ -2211,7 +2254,12 @@ def _run_grab_reset(target, *, env=None) -> int:
                 and row["instance_name"] == run.instance_name
             )
         ]
-        if matches:
+        # 只有能确定“平台没有创建实例”的终态才允许清理；
+        # created/unknown/submitting 一律拒绝，避免丢掉待核对线索。
+        definitive = {"rejected", "sold_out", "not_created"}
+        if matches and not all(
+            row["status"] in definitive for row in matches
+        ):
             ids = ", ".join(str(row["id"]) for row in matches)
             print(
                 f"错误: 存在关联订单 {ids}，不能重置抢卡状态；"
