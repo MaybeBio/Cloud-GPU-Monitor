@@ -570,3 +570,47 @@ class CatalogTests(unittest.TestCase):
 
 
 
+
+
+class BMSOfferTests(unittest.TestCase):
+    def adapter(self, items):
+        return make_adapter({1: page(items)})[0]
+
+    def test_maps_monthly_price_and_plan(self):
+        adapter = self.adapter(load("gpugeek_bms_page1.json")["data"]["list"])
+        offers = adapter.list_bms_offers(min_available=0)
+        self.assertEqual(len(offers), 4)
+        offer = next(o for o in offers if "A800" in o.gpu_model)
+        self.assertEqual(offer.platform, "gpugeek")
+        self.assertEqual(offer.service_kind, "bms")
+        self.assertEqual(offer.free, 1)
+        self.assertIsNone(offer.total)
+        self.assertIsNone(offer.price_per_hour)
+        self.assertEqual(offer.charge_type, "monthly")
+        self.assertEqual(offer.extra["price_per_month"], 26000.0)
+        self.assertEqual(offer.extra["gpu_num"], 8)
+        self.assertEqual(
+            offer.extra["price_plans"],
+            [{
+                "unit": "month",
+                "price": 26000.0,
+                "original": 26000.0,
+                "member": None,
+                "scope": "machine",
+                "raw": {},
+            }],
+        )
+        self.assertTrue(offer.machine_id.startswith("bms:qingyang-a:"))
+
+    def test_missing_price_keeps_none_and_empty_plans(self):
+        item = copy.deepcopy(load("gpugeek_bms_page1.json")["data"]["list"][0])
+        item["price"] = None
+        offer = self.adapter([item]).list_bms_offers(min_available=0)[0]
+        self.assertIsNone(offer.extra["price_per_month"])
+        self.assertEqual(offer.extra["price_plans"], [])
+
+    def test_invalid_bms_row_raises(self):
+        item = copy.deepcopy(load("gpugeek_bms_page1.json")["data"]["list"][0])
+        del item["count"]
+        with self.assertRaises(AdapterError):
+            self.adapter([item]).list_bms_offers()
