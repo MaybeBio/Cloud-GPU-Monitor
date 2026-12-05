@@ -174,3 +174,110 @@ class AutoDLCliTests(unittest.TestCase):
         )
         self.assertEqual(code, 2)
         self.assertIn("min-free", err)
+
+
+class LifecycleFakeAutoDL(FakeAutoDL):
+    def __init__(self):
+        self.calls = []
+
+    def list_instances(self, **kwargs):
+        from types import SimpleNamespace
+        return [
+            SimpleNamespace(
+                uuid="inst-1", name="a", status="running",
+                gpu_name="RTX 4090", gpu_count=1,
+                region="西北B区", machine_id="m-1", raw={},
+            )
+        ]
+
+    def power_off(self, uuid):
+        self.calls.append(("off", uuid))
+        return {}
+
+    def power_on(self, uuid):
+        self.calls.append(("on", uuid))
+        return {}
+
+    def wallet_balance(self):
+        return {"assets": 12345, "voucher_balance": 5000}
+
+
+class LifecycleCliTests(unittest.TestCase):
+    def run_cli(self, argv, adapter):
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = main(argv, adapter=adapter)
+        return code, out.getvalue(), err.getvalue()
+
+    def test_stop_dry_run_does_not_call(self):
+        adapter = LifecycleFakeAutoDL()
+        code, out, _ = self.run_cli(
+            ["autodl", "stop", "inst-1"], adapter
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(adapter.calls, [])
+        self.assertIn("dry-run", out)
+
+    def test_stop_execute_calls_adapter(self):
+        adapter = LifecycleFakeAutoDL()
+        code, out, _ = self.run_cli(
+            ["autodl", "stop", "inst-1", "--execute"], adapter
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(adapter.calls, [("off", "inst-1")])
+        self.assertIn("关机", out)
+
+    def test_stop_dry_run_json(self):
+        adapter = LifecycleFakeAutoDL()
+        code, out, _ = self.run_cli(
+            ["autodl", "stop", "inst-1", "--json"], adapter
+        )
+        self.assertEqual(code, 0)
+        payload = json.loads(out)
+        self.assertEqual(payload["status"], "dry-run")
+        self.assertEqual(adapter.calls, [])
+
+    def test_balance_query_failure_message(self):
+        class BadBalance(LifecycleFakeAutoDL):
+            def wallet_balance(self):
+                raise AuthFailedError("登录态失效")
+
+        code, _, err = self.run_cli(
+            ["autodl", "balance"], BadBalance()
+        )
+        self.assertEqual(code, 3)
+        self.assertNotIn("结果可能未知", err)
+
+    def test_start_execute_calls_adapter(self):
+        adapter = LifecycleFakeAutoDL()
+        code, _, _ = self.run_cli(
+            ["autodl", "start", "inst-1", "--execute"], adapter
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(adapter.calls, [("on", "inst-1")])
+
+    def test_unknown_uuid_exit_two(self):
+        adapter = LifecycleFakeAutoDL()
+        code, _, err = self.run_cli(
+            ["autodl", "stop", "nope", "--execute"], adapter
+        )
+        self.assertEqual(code, 2)
+        self.assertIn("实例不存在", err)
+        self.assertEqual(adapter.calls, [])
+
+    def test_balance(self):
+        code, out, _ = self.run_cli(
+            ["autodl", "balance", "--json"], LifecycleFakeAutoDL()
+        )
+        self.assertEqual(code, 0)
+        payload = json.loads(out)
+        self.assertAlmostEqual(payload["assets"], 12.345)
+        self.assertAlmostEqual(payload["voucher_balance"], 5.0)
+
+    def test_balance_below_min_returns_three(self):
+        code, _, err = self.run_cli(
+            ["autodl", "balance", "--min", "20"],
+            LifecycleFakeAutoDL(),
+        )
+        self.assertEqual(code, 3)
+        self.assertIn("低于阈值", err)

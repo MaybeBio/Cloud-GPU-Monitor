@@ -320,6 +320,32 @@ def build_parser() -> argparse.ArgumentParser:
     autodl_instances.add_argument("--json", action="store_true")
     autodl_instances.add_argument("--token-file", default=None)
 
+    autodl_stop = autodl_sub.add_parser(
+        "stop", help="关机实例（默认 dry-run）"
+    )
+    autodl_stop.add_argument("uuid")
+    autodl_stop.add_argument("--execute", action="store_true")
+    autodl_stop.add_argument("--json", action="store_true")
+    autodl_stop.add_argument("--token-file", default=None)
+
+    autodl_start = autodl_sub.add_parser(
+        "start", help="开机实例（默认 dry-run）"
+    )
+    autodl_start.add_argument("uuid")
+    autodl_start.add_argument("--execute", action="store_true")
+    autodl_start.add_argument("--json", action="store_true")
+    autodl_start.add_argument("--token-file", default=None)
+
+    autodl_balance = autodl_sub.add_parser(
+        "balance", help="查询账户余额"
+    )
+    autodl_balance.add_argument("--json", action="store_true")
+    autodl_balance.add_argument(
+        "--min", type=float, default=None, metavar="N",
+        help="余额低于 N 元时返回 3，适合 cron 提醒",
+    )
+    autodl_balance.add_argument("--token-file", default=None)
+
     autodl_orders = autodl_sub.add_parser(
         "orders", help="本地订单台账"
     )
@@ -1377,6 +1403,8 @@ def _run_autodl(args, *, adapter=None, env=None) -> int:
         return _run_autodl_order(
             args, active=active, env=resolved_env
         )
+    if command in ("stop", "start", "balance"):
+        return _run_autodl_lifecycle(args, active=active)
 
     try:
         if command == "models":
@@ -2995,6 +3023,123 @@ def _print_gpushare_regions(regions) -> None:
         print(f"{item['name']:<16} {item['count']:>6}")
 
 
+def _run_autodl_lifecycle(args, *, active) -> int:
+    command = args.autodl_command
+    try:
+        if command == "balance":
+            data = active.wallet_balance()
+            assets = _milli_yuan(data.get("assets"))
+            voucher = _milli_yuan(data.get("voucher_balance"))
+            if args.json:
+                print(
+                    json.dumps(
+                        {
+                            "platform": "autodl",
+                            "assets": assets,
+                            "voucher_balance": voucher,
+                        },
+                        ensure_ascii=False,
+                    )
+                )
+            else:
+                print(f"余额 ¥{assets:.2f}")
+                print(f"代金券 ¥{voucher:.2f}")
+            if args.min is not None and assets < args.min:
+                print(
+                    f"提醒: 余额 ¥{assets:.2f} 低于阈值 "
+                    f"¥{args.min:.2f}",
+                    file=sys.stderr,
+                )
+                return 3
+            return 0
+
+        uuid = args.uuid
+        rows = active.list_instances()
+        match = next(
+            (row for row in rows if row.uuid == uuid),
+            None,
+        )
+        if match is None:
+            print(
+                f"错误: 实例不存在: {uuid}",
+                file=sys.stderr,
+            )
+            return 2
+        action = "关机" if command == "stop" else "开机"
+        if not args.execute:
+            if args.json:
+                print(
+                    json.dumps(
+                        {
+                            "platform": "autodl",
+                            "action": command,
+                            "instance_uuid": uuid,
+                            "name": match.name,
+                            "status": "dry-run",
+                        },
+                        ensure_ascii=False,
+                    )
+                )
+            else:
+                print(
+                    f"dry-run: 将{action}实例 {uuid} "
+                    f"({match.name}, {match.status})"
+                )
+                print("确认后加 --execute")
+            return 0
+        if command == "stop":
+            active.power_off(uuid)
+        else:
+            active.power_on(uuid)
+        if args.json:
+            print(
+                json.dumps(
+                    {
+                        "platform": "autodl",
+                        "action": command,
+                        "instance_uuid": uuid,
+                        "status": "submitted",
+                    },
+                    ensure_ascii=False,
+                )
+            )
+        else:
+            print(f"已提交{action}: {uuid}")
+        return 0
+    except AuthRequiredError as exc:
+        print(f"错误: {exc}", file=sys.stderr)
+        print(
+            f"提醒: {_credential_hint('autodl')}",
+            file=sys.stderr,
+        )
+        return 2
+    except AuthFailedError:
+        print(
+            "错误: 鉴权失败，需要重新获取凭据。"
+            f"{_credential_hint('autodl')}",
+            file=sys.stderr,
+        )
+        return 3
+    except AdapterError as exc:
+        detail = safe_error_text(exc)
+        if command == "balance":
+            print(f"错误: {detail}", file=sys.stderr)
+        else:
+            print(
+                f"错误: {detail}；"
+                "结果可能未知，请到控制台核对",
+                file=sys.stderr,
+            )
+        return 3
+
+
+def _milli_yuan(value) -> float:
+    try:
+        return float(value) / 1000
+    except (TypeError, ValueError):
+        return 0.0
+
+
 def _run_autodl_order(args, *, active, env) -> int:
     command = args.autodl_command
     store = OrderStore(env.get("CLOUDGPU_ORDERS_DB"))
@@ -3188,11 +3333,12 @@ def _print_autodl_result(result) -> None:
 def _print_autodl_instances(rows) -> None:
     print(
         f"{'UUID':<24} {'NAME':<20} {'STATUS':<12} "
-        f"{'GPU':<16} {'COUNT':>5} {'REGION':<12} MACHINE"
+        f"{'GPU':<16} {'COUNT':>5} {'REGION':<12} "
+        f"{'DEADLINE':<22} MACHINE"
     )
     print(
         f"{'-' * 24} {'-' * 20} {'-' * 12} {'-' * 16} "
-        f"{'-' * 5} {'-' * 12} {'-' * 12}"
+        f"{'-' * 5} {'-' * 12} {'-' * 22} {'-' * 12}"
     )
     for row in rows:
         print(
@@ -3200,6 +3346,7 @@ def _print_autodl_instances(rows) -> None:
             f"{(row.gpu_name or '-'):<16} "
             f"{(row.gpu_count if row.gpu_count is not None else '-'):>5} "
             f"{(row.region or '-'):<12} "
+            f"{(row.deadline or '-'):<22} "
             f"{row.machine_id or '-'}"
         )
 

@@ -44,7 +44,7 @@ class MetadataTests(unittest.TestCase):
         self.assertFalse(caps.read_only)
         self.assertTrue(caps.purchase)
         self.assertTrue(caps.instances)
-        self.assertFalse(caps.stop)
+        self.assertTrue(caps.stop)
         self.assertFalse(caps.ttl)
 
     def test_list_models_parses_fixture(self):
@@ -1288,6 +1288,25 @@ class OrderPrepTests(unittest.TestCase):
         self.assertEqual(rows[1].gpu_count, 2)
         self.assertEqual(rows[1].region, "西北B区")
 
+    def test_list_instances_parses_deadline(self):
+        response = {
+            "code": "Success",
+            "data": {
+                "result_total": 1,
+                "list": [{
+                    "uuid": "u-1",
+                    "name": "a",
+                    "status": "running",
+                    "deadline": "2027-07-01T00:00:00Z",
+                }],
+            },
+        }
+        adapter = AutoDLAdapter(
+            token="tok", fetch=lambda *args: response, env={}
+        )
+        row = adapter.list_instances()[0]
+        self.assertEqual(row.deadline, "2027-07-01T00:00:00Z")
+
     def test_list_instances_duplicate_uuid_raises(self):
         responses = [
             {
@@ -1561,3 +1580,44 @@ class PricePlanTests(unittest.TestCase):
         self.assertEqual(plans["hour"]["price"], 2.08)
         self.assertEqual(plans["day"]["price"], 46.55)
         self.assertEqual(plans["month"]["price"], 1136.2)
+
+
+class LifecycleTests(unittest.TestCase):
+    def test_power_off_posts_instance_uuid(self):
+        adapter, calls = make_adapter({"code": "Success", "data": {}})
+        result = adapter.power_off("inst-1")
+        self.assertEqual(result, {})
+        method, url, headers, payload, _ = calls[0]
+        self.assertEqual(method, "POST")
+        self.assertTrue(url.endswith("/api/v1/instance/power_off"))
+        self.assertEqual(payload, {"instance_uuid": "inst-1"})
+        self.assertEqual(headers["Authorization"], "tok")
+
+    def test_power_on_posts_instance_uuid(self):
+        adapter, calls = make_adapter({"code": "Success", "data": {}})
+        adapter.power_on("inst-1")
+        self.assertTrue(calls[0][1].endswith("/instance/power_on"))
+        self.assertEqual(calls[0][3], {"instance_uuid": "inst-1"})
+
+    def test_power_off_requires_uuid(self):
+        adapter, _ = make_adapter({"code": "Success", "data": {}})
+        with self.assertRaises(ValueError):
+            adapter.power_off("")
+
+    def test_wallet_balance_rejects_missing_assets(self):
+        adapter, _ = make_adapter({
+            "code": "Success",
+            "data": {"voucher_balance": 0},
+        })
+        with self.assertRaises(AdapterError):
+            adapter.wallet_balance()
+
+    def test_wallet_balance_gets_wallet(self):
+        adapter, calls = make_adapter({
+            "code": "Success",
+            "data": {"assets": 12345, "voucher_balance": 5000},
+        })
+        data = adapter.wallet_balance()
+        self.assertEqual(data["assets"], 12345)
+        self.assertEqual(calls[0][0], "GET")
+        self.assertTrue(calls[0][1].endswith("/api/v1/wallet/balance"))
