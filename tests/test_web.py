@@ -5,6 +5,7 @@ import unittest
 import urllib.error
 import urllib.request
 from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
 from types import SimpleNamespace
 
 from cloudgpu.cli import main
@@ -111,6 +112,18 @@ class WebServerTests(unittest.TestCase):
             "包日", "包周", "包月", "数据盘", "可扩容", "≤ ",
         ):
             self.assertIn(element, text)
+
+    def test_web_html_has_target_health_fields(self):
+        text = Path("cloudgpu/webui.html").read_text(
+            encoding="utf-8"
+        )
+        for label in (
+            "最后成功",
+            "错误次数",
+            "最近错误",
+            "target_statuses",
+        ):
+            self.assertIn(label, text)
 
     def test_404(self):
         port = self.serve(FakeService(state()))
