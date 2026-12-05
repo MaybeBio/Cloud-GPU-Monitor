@@ -21,6 +21,7 @@ from cloudgpu.errors import (
     AuthRequiredError,
     OrderRejectedError,
     OrderUncertainError,
+    safe_error_text,
 )
 from cloudgpu.grab_store import GrabRun
 from cloudgpu.lock import FileLock, LockError
@@ -283,12 +284,13 @@ def _shadow_cycle(
         raise
     except AdapterError as exc:
         consecutive_errors += 1
+        detail = safe_error_text(exc)
         message = (
-            f"shadow: 查询失败({consecutive_errors}): {exc}"
+            f"shadow: 查询失败({consecutive_errors}): {detail}"
         )
         print(
             f"shadow {now} target={options.target} "
-            f"查询失败({consecutive_errors}): {exc}",
+            f"查询失败({consecutive_errors}): {detail}",
             file=sys.stderr,
         )
     except NoCandidateError:
@@ -582,22 +584,23 @@ def _execute_loop(
             return 5
         except AdapterError as exc:
             consecutive_errors += 1
+            detail = safe_error_text(exc)
             message = (
                 "查询失败 "
-                f"({consecutive_errors}/3): {exc}"
+                f"({consecutive_errors}/3): {detail}"
             )
             if consecutive_errors >= 3:
                 save(
                     "paused",
                     "查询连续失败 3 次，已暂停: "
-                    f"{exc}",
+                    f"{detail}",
                     consecutive_errors_value=(
                         consecutive_errors
                     ),
                 )
                 print(
                     "错误: 查询连续失败 3 次，已暂停: "
-                    f"{exc}",
+                    f"{detail}",
                     file=sys.stderr,
                 )
                 _notify(
@@ -648,15 +651,16 @@ def _execute_loop(
             )
         except OrderRejectedError as exc:
             order_id = getattr(exc, "order_id", None)
+            detail = safe_error_text(exc)
             save(
                 "review",
-                f"下单被拒绝，结果待核对: {exc}",
+                f"下单被拒绝，结果待核对: {detail}",
                 order_id=order_id,
                 attempts_value=attempts,
             )
             print(
                 "错误: 下单被拒绝，已记录为待核对订单: "
-                f"{exc}",
+                f"{detail}",
                 file=sys.stderr,
             )
             outcome = reconcile_delayed(
@@ -711,7 +715,7 @@ def _execute_loop(
                 continue
             save(
                 "review",
-                f"下单被拒绝，延迟创建待核对: {exc}",
+                f"下单被拒绝，延迟创建待核对: {detail}",
                 order_id=order_id,
                 attempts_value=attempts,
             )
@@ -722,15 +726,16 @@ def _execute_loop(
             return 4
         except OrderUncertainError as exc:
             order_id = getattr(exc, "order_id", None)
+            detail = safe_error_text(exc)
             save(
                 "review",
-                f"下单结果不明，等待对账: {exc}",
+                f"下单结果不明，等待对账: {detail}",
                 order_id=order_id,
                 attempts_value=attempts,
             )
             print(
                 "错误: 下单结果不明，已记录为待核对订单: "
-                f"{exc}",
+                f"{detail}",
                 file=sys.stderr,
             )
             outcome = reconcile_delayed(
@@ -802,12 +807,13 @@ def _execute_loop(
             sleeper(options.interval + _jitter(random_func))
             continue
         except AdapterError as exc:
+            detail = safe_error_text(exc)
             save(
                 "paused",
-                f"下单失败: {exc}",
+                f"下单失败: {detail}",
                 attempts_value=attempts,
             )
-            print(f"错误: {exc}", file=sys.stderr)
+            print(f"错误: {detail}", file=sys.stderr)
             return 3
 
         order_id = result.order_id
@@ -899,7 +905,8 @@ def reconcile_delayed(
             return "review"
         except Exception as exc:
             print(
-                f"错误: 延迟创建核对失败: {exc}",
+                "错误: 延迟创建核对失败: "
+                f"{safe_error_text(exc)}",
                 file=sys.stderr,
             )
             return "review"
@@ -1100,26 +1107,28 @@ def resume_from_ledger(
         print(f"错误: {_auth_failure_text()}", file=sys.stderr)
         return 5
     except AdapterError as exc:
+        detail = safe_error_text(exc)
         _replace_run_phase(
             run,
             grab_store,
             "review",
-            f"按实例名核对失败: {exc}",
+            f"按实例名核对失败: {detail}",
             clock,
             instance_name=instance_name,
         )
-        print(f"错误: {exc}", file=sys.stderr)
+        print(f"错误: {detail}", file=sys.stderr)
         return 3
     except Exception as exc:
+        detail = safe_error_text(exc)
         _replace_run_phase(
             run,
             grab_store,
             "review",
-            f"按实例名核对失败: {exc}",
+            f"按实例名核对失败: {detail}",
             clock,
             instance_name=instance_name,
         )
-        print(f"错误: {exc}", file=sys.stderr)
+        print(f"错误: {detail}", file=sys.stderr)
         return 3
     match = next(
         (
