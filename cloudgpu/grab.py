@@ -18,6 +18,7 @@ from cloudgpu.autodl_buy import (
 from cloudgpu.errors import (
     AdapterError,
     AuthFailedError,
+    AuthRequiredError,
     OrderRejectedError,
     OrderUncertainError,
 )
@@ -276,8 +277,9 @@ def _shadow_cycle(
     )
     try:
         plan = plan_grab(adapter, order_store, options)
-    except AuthFailedError:
-        # 认证失败仍需向上传递，由 CLI 以退出码 5 处理。
+    except (AuthRequiredError, AuthFailedError):
+        # 缺少/失效凭据必须立即停止，绝不能当作可重试的
+        # 普通查询错误在 shadow 循环里无限重试。
         raise
     except AdapterError as exc:
         consecutive_errors += 1

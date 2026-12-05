@@ -10,7 +10,7 @@ import cloudgpu.cli as cli_module
 from cloudgpu import grab as grab_module
 from cloudgpu.adapters.autodl import AutoDLImage, AutoDLQuote
 from cloudgpu.cli import main
-from cloudgpu.errors import AuthFailedError
+from cloudgpu.errors import AuthFailedError, AuthRequiredError
 from cloudgpu.grab_store import GrabRun, GrabStore
 from cloudgpu.lock import FileLock
 from cloudgpu.models import AdapterCapabilities, GpuOffer
@@ -369,6 +369,25 @@ class GrabCliTests(unittest.TestCase):
         self.assertEqual(code, 5)
         self.assertIn("token", err)
         self.assertNotIn("expired", err)
+
+    def test_shadow_auth_required_exit_two(self):
+        fake = self.make(
+            machine_config(
+                grab={"image": "base:img", "max_hourly": 5}
+            )
+        )
+
+        def fail(*args, **kwargs):
+            raise AuthRequiredError("缺少 AutoDL token")
+
+        fake.list_images = fail
+        code, _, err = run_cli(
+            self.args("--shadow"), fake, self.env
+        )
+        self.assertEqual(code, 2)
+        self.assertIn("token", err)
+        self.assertIn("提醒", err)
+        self.assertEqual(fake.created, [])
 
     def test_execute_requires_attempt_cap(self):
         fake = self.make(

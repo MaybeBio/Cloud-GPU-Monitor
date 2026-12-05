@@ -17,6 +17,7 @@ from cloudgpu.config import load_config
 from cloudgpu.errors import (
     AdapterError,
     AuthFailedError,
+    AuthRequiredError,
     OrderRejectedError,
     OrderUncertainError,
 )
@@ -655,6 +656,25 @@ class ShadowModeTests(unittest.TestCase):
         self.assertEqual(row.phase, "waiting")
         self.assertEqual(row.consecutive_errors, 0)
         self.assertEqual(row.last_machine, "m-1")
+
+    def test_shadow_auth_required_is_fatal(self):
+        adapter = FakeAdapter()
+
+        def fail(**kwargs):
+            raise AuthRequiredError("缺少 AutoDL token")
+
+        adapter.list_images = fail
+        with self.assertRaises(AuthRequiredError):
+            run_shadow(
+                adapter,
+                self.order_store(),
+                self.grab_store(),
+                self.options(),
+                sleeper=lambda seconds: None,
+                max_cycles=1,
+                lock_path=self.dir / "grab.lock",
+            )
+        self.assertEqual(adapter.write_calls, [])
 
     def test_shadow_records_consecutive_adapter_errors(self):
         adapter = FakeAdapter()

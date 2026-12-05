@@ -2102,6 +2102,10 @@ def _run_grab(args, *, adapter=None, env=None) -> int:
             )
         except AuthRequiredError as exc:
             print(f"错误: {exc}", file=sys.stderr)
+            print(
+                f"提醒: {_credential_hint('autodl')}",
+                file=sys.stderr,
+            )
             return 2
         except AuthFailedError:
             print(
