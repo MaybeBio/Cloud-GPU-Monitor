@@ -753,3 +753,12 @@ class AutoDLBalanceConfigTests(unittest.TestCase):
     def test_rejects_bad_show_balance(self):
         with self.assertRaises(ConfigError):
             self.load({"show_balance": "yes"})
+
+
+class ExampleConfigTests(unittest.TestCase):
+    def test_gpu_example_loads(self):
+        path = Path(__file__).resolve().parents[1] / "config.gpu.example.json"
+        cfg = load_config(path)
+        names = {target.name for target in cfg.targets}
+        self.assertIn("autodl-3090-5090-4090", names)
+        self.assertIn("gpugeek-bms-3090-4090-5090", names)

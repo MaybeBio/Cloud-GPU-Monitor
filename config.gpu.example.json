@@ -1,0 +1,64 @@
+{
+  "interval": 30,
+  "jitter": 5,
+  "state_file": "~/.cloudgpu/state.json",
+  "notify": ["terminal"],
+  "platforms": {
+    "autodl": {
+      "token_file": "~/.cloudgpu/autodl.token",
+      "show_balance": false,
+      "min_balance": 20,
+      "expiry_days": 3
+    },
+    "gpushare": {
+      "token_file": "~/.cloudgpu/gpushare.token"
+    },
+    "gongji": {
+      "token_file": "~/.cloudgpu/gongji.token"
+    }
+  },
+  "targets": [
+    {
+      "name": "autodl-3090-5090-4090",
+      "platform": "autodl",
+      "scope": "machine",
+      "region": "西北B区",
+      "gpu": ["RTX 3090", "RTX 5090", "RTX 5090 D", "RTX 4090", "RTX 4090D"],
+      "max_price": 4.0
+    },
+    {
+      "name": "matpool-nvidia",
+      "platform": "matpool",
+      "gpu": [
+        "NVIDIA GeForce RTX 3090",
+        "NVIDIA GeForce RTX 4090",
+        "NVIDIA GeForce RTX 5090",
+        "NVIDIA RTX A6000",
+        "NVIDIA A100-PCIE-40GB"
+      ],
+      "max_price": 4.0
+    },
+    {
+      "name": "mornai-3090-4080s-4090-a100",
+      "platform": "mornai",
+      "kind": "both",
+      "gpu": ["RTX3090", "RTX4080S", "RTX4090", "RTX4090_48", "A100_40"]
+    },
+    {
+      "name": "gpugeek-bms-3090-4090-5090",
+      "platform": "gpugeek",
+      "kind": "bms",
+      "gpu": ["RTX-3090-24G", "RTX-4090-24G", "RTX-4090-48G", "RTX-5090-32G"]
+    },
+    {
+      "name": "gpushare-4090-48g-a6000",
+      "platform": "gpushare",
+      "gpu": ["4090-48G", "A6000-48G"]
+    },
+    {
+      "name": "gongji-3090-4090-5090-a100-a6000",
+      "platform": "gongji",
+      "gpu": ["3090", "4090", "5090", "A6000", "A100"]
+    }
+  ]
+}

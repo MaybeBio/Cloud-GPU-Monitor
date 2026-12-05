@@ -137,6 +137,78 @@ token 只放在本机，权限 600：
 chmod 600 ~/.cloudgpu/autodl.token
 ```
 
+### Token 获取
+
+| 平台 | 获取方式 |
+|---|---|
+| AutoDL | 登录 `autodl.com`，浏览器 DevTools Console 执行 `localStorage.getItem('token')`，复制结果 |
+| 恒源云 | 登录 `gpushare.com`，DevTools → Application → Cookies，复制 `gpu_share_token` |
+| 共绩算力 | 登录 `gongjiyun.com` → 头像 → API 密钥 → 简易模式 → 新建，复制 token |
+| 晨涧云 / 矩池云 / GPUGeek | 只读监控不需要 token |
+
+写入文件：
+
+```bash
+printf '%s' '你的token' > ~/.cloudgpu/autodl.token
+printf '%s' '你的token' > ~/.cloudgpu/gpushare.token
+printf '%s' '你的token' > ~/.cloudgpu/gongji.token
+chmod 600 ~/.cloudgpu/autodl.token ~/.cloudgpu/gpushare.token ~/.cloudgpu/gongji.token
+```
+
+也可以不落文件，改用环境变量：
+
+```bash
+export CLOUDGPU_AUTODL_TOKEN='...'
+export CLOUDGPU_GPUSHARE_TOKEN='...'
+export CLOUDGPU_GONGJI_TOKEN='...'
+```
+
+Windows PowerShell 写文件：
+
+```powershell
+New-Item -ItemType Directory -Force "$env:USERPROFILE\.cloudgpu" | Out-Null
+Set-Content -NoNewline "$env:USERPROFILE\.cloudgpu\autodl.token" "你的token"
+```
+
+### 按型号的示例配置
+
+完整示例见 [`config.gpu.example.json`](config.gpu.example.json)。下面是 2026-12-06 实测的型号对应；恒源云和共绩的 token 当时不可用，精确名称以 `cloudgpu gpushare models`、`cloudgpu gongji models` 输出为准。
+
+| 目标型号 | AutoDL | 矩池云 | 晨涧云 | GPUGeek BMS | 恒源云 | 共绩 |
+|---|---|---|---|---|---|---|
+| 3090Ti | 未找到 | 未找到 | 未找到 | 未找到 | 待确认 | 待确认 |
+| 3090 | `RTX 3090` | `NVIDIA GeForce RTX 3090` | `RTX3090` | `RTX-3090-24G` | 待确认 | 子串 `3090` |
+| A100-32G | 无 32G；有 `A100-PCIE-40GB` | `NVIDIA A100-PCIE-40GB` | `A100_40` | 无 | 待确认 | 子串 `A100` |
+| A6000-48G | 未找到 | `NVIDIA RTX A6000` | 未找到 | 未找到 | `A6000-48G` | 子串 `A6000` |
+| 5090-32G | `RTX 5090` | `NVIDIA GeForce RTX 5090` | 未找到 | `RTX-5090-32G` | 待确认 | 子串 `5090` |
+| 5090D-32G | `RTX 5090 D` | 未找到 | 未找到 | 未找到 | 待确认 | 待确认 |
+| 4090-24G | `RTX 4090` | `NVIDIA GeForce RTX 4090` | `RTX4090` | `RTX-4090-24G` | 待确认 | 子串 `4090` |
+| 4090S-48G | 无精确名称 | 未找到 | `RTX4090_48` | `RTX-4090-48G` | `4090-48G` | 待确认 |
+| 4080S-32G | 未找到 | 未找到 | `RTX4080S` | 未找到 | 待确认 | 待确认 |
+| 4090D | `RTX 4090D` | 未找到 | 未找到 | 未找到 | 待确认 | 待确认 |
+
+完整示例使用多个 target，每个平台按上表填型号：
+
+```bash
+cp config.gpu.example.json ~/.cloudgpu/config.json
+cloudgpu doctor --config ~/.cloudgpu/config.json
+cloudgpu watch  --config ~/.cloudgpu/config.json
+cloudgpu tui    --config ~/.cloudgpu/config.json
+```
+
+常用组合：
+
+```bash
+# 只看 4090 和 5090
+cloudgpu find --config ~/.cloudgpu/config.json --gpu 4090 --gpu 5090
+
+# 只看 AutoDL 的 4090
+cloudgpu watch --platform autodl --gpu "RTX 4090" --region 西北B区
+
+# 只看 GPUGeek BMS 的 4090
+cloudgpu watch --platform gpugeek --kind bms --gpu RTX-4090-24G
+```
+
 常用字段：
 
 | 字段 | 说明 |
