@@ -186,7 +186,7 @@ def _merge_target_statuses(
                     error_count=0,
                     last_error=None,
                     stale=_status_stale(
-                        True, finished, now, threshold
+                        finished, now, threshold
                     ),
                 )
             )
@@ -207,16 +207,14 @@ def _merge_target_statuses(
                     last_success_at=last_success,
                     error_count=previous_errors + 1,
                     stale=_status_stale(
-                        False, last_success, now, threshold
+                        last_success, now, threshold
                     ),
                 )
             )
     return replace(snapshot, target_statuses=tuple(merged))
 
 
-def _status_stale(ok, last_success_at, now, threshold) -> bool:
-    if not ok:
-        return True
+def _status_stale(last_success_at, now, threshold) -> bool:
     if not last_success_at:
         return True
     try:

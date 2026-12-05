@@ -73,7 +73,7 @@ def snapshot_with_status(ok=True):
         last_success_at=None,
         error_count=0 if ok else 1,
         last_error=None if ok else "down",
-        stale=not ok,
+        stale=False,
     )
     return Snapshot(
         items=(SnapshotItem("a", offer()),) if ok else (),
@@ -145,6 +145,27 @@ class ServiceTests(unittest.TestCase):
             return_value=snapshot_with_status(ok=True),
         ):
             service.refresh()
+        with patch(
+            "cloudgpu.dashboard.collect_snapshot",
+            return_value=snapshot_with_status(ok=False),
+        ):
+            service.refresh()
+        status = service.state().snapshot.target_statuses[0]
+        self.assertIsNotNone(status.last_success_at)
+        self.assertEqual(status.error_count, 1)
+        self.assertFalse(status.stale)
+
+    def test_dashboard_marks_old_success_stale(self):
+        now = [datetime(2026, 12, 4, tzinfo=timezone.utc)]
+        service = DashboardService(
+            config(10, 0), clock=lambda: now[0]
+        )
+        with patch(
+            "cloudgpu.dashboard.collect_snapshot",
+            return_value=snapshot_with_status(ok=True),
+        ):
+            service.refresh()
+        now[0] = now[0].replace(second=40)
         with patch(
             "cloudgpu.dashboard.collect_snapshot",
             return_value=snapshot_with_status(ok=False),
