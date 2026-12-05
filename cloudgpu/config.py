@@ -241,16 +241,20 @@ def _parse_target(item, index: int, platforms: dict) -> TargetConfig:
                 "仅适用于机器级"
             )
         if scope == "machine" and (
-            len(regions) != 1 or len(gpu) != 1
+            len(regions) != 1 or not gpu
         ):
             raise ConfigError(
-                f"{label} 机器级需要恰好一个 region 和一个 gpu"
+                f"{label} 机器级需要恰好一个 region 和至少一个 gpu"
             )
         grab = None
         if "grab" in item:
             if scope != "machine":
                 raise ConfigError(
                     f"{label}.grab 仅适用于机器级 target"
+                )
+            if len(gpu) != 1:
+                raise ConfigError(
+                    f"{label}.grab 要求恰好一个 gpu 型号"
                 )
             grab = _parse_grab(item["grab"], f"{label}.grab")
         options = {
@@ -274,9 +278,18 @@ def _parse_target(item, index: int, platforms: dict) -> TargetConfig:
             "min_vram",
             "min_ram",
         }
+        if platform == "gpugeek":
+            allowed.add("kind")
         _check_keys(item, allowed, label)
+        kind = "cloud"
+        if platform == "gpugeek":
+            kind = item.get("kind", "cloud")
+            if kind not in ("cloud", "bms", "both"):
+                raise ConfigError(
+                    f"{label}.kind 非法: {kind!r}"
+                )
         options = {
-            "gpu": _single_optional_str(
+            "gpu": _str_list(
                 item.get("gpu"), f"{label}.gpu"
             ),
             "region": _single_optional_str(
@@ -294,6 +307,8 @@ def _parse_target(item, index: int, platforms: dict) -> TargetConfig:
                 item.get("min_ram"), f"{label}.min_ram"
             ),
         }
+        if platform == "gpugeek":
+            options["kind"] = kind
     else:
         allowed = COMMON_TARGET_KEYS | {
             "gpu",
@@ -304,7 +319,7 @@ def _parse_target(item, index: int, platforms: dict) -> TargetConfig:
             "min_cuda",
         }
         _check_keys(item, allowed, label)
-        gpu = _single_optional_str(item.get("gpu"), f"{label}.gpu")
+        gpu = _str_list(item.get("gpu"), f"{label}.gpu")
         region = _single_optional_str(
             item.get("region"), f"{label}.region"
         )
