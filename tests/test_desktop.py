@@ -8,15 +8,26 @@ from unittest.mock import patch
 
 from cloudgpu.cli import main
 from cloudgpu.dashboard import DashboardState
+from dataclasses import replace
+
 from cloudgpu.desktop import (
+    desktop_account_text,
     desktop_detail_lines,
     desktop_error_lines,
+    desktop_health_lines,
+    desktop_machine_rows,
+    desktop_records,
     desktop_rows,
     desktop_status,
+    filter_desktop_records,
+    load_desktop_prefs,
+    machine_query_for,
+    save_desktop_prefs,
+    sort_desktop_records,
     main as desktop_main,
 )
 from cloudgpu.models import GpuOffer
-from cloudgpu.snapshot import Snapshot, SnapshotItem
+from cloudgpu.snapshot import Snapshot, SnapshotItem, TargetStatus
 from cloudgpu.dashboard import snapshot_rows
 
 
@@ -60,6 +71,8 @@ class DesktopRowsTests(unittest.TestCase):
                 "1/8",
                 "¥2.50",
                 "-",
+                "-",
+                "-",
                 "正常",
                 "24G",
             ),
@@ -101,7 +114,7 @@ class DesktopRowsTests(unittest.TestCase):
         )
         rows = desktop_rows(DashboardState(snap, None, "a", "b", False))
         self.assertEqual(rows[0][5], "-")
-        self.assertEqual(rows[0][6], "¥3999.00")
+        self.assertEqual(rows[0][8], "¥3999.00")
         text = "\n".join(
             desktop_detail_lines(
                 snap.items[0], snapshot_rows(snap)[0]
@@ -132,6 +145,313 @@ class DesktopRowsTests(unittest.TestCase):
             True,
         )
         self.assertIn("数据已过期", desktop_status(stale))
+
+
+def make_offer(**changes):
+    base = state().snapshot.items[0].offer
+    return replace(base, **changes)
+
+
+def plans(**prices):
+    return [
+        {
+            "unit": unit,
+            "price": price,
+            "original": price,
+            "member": None,
+            "scope": "gpu",
+            "raw": {},
+        }
+        for unit, price in prices.items()
+    ]
+
+
+def multi_state():
+    offers = (
+        make_offer(
+            platform="autodl",
+            service_kind="region",
+            gpu_model="RTX 4090",
+            free=2,
+            price_per_hour=3.0,
+            machine_id="m1",
+            extra={
+                "price_plans": plans(
+                    hour=3.0, day=60.0, week=380.0, month=1200.0
+                )
+            },
+        ),
+        make_offer(
+            platform="gpushare",
+            gpu_model="NVIDIA RTX 4090",
+            display_name="NVIDIA RTX 4090",
+            free=0,
+            price_per_hour=2.0,
+            region="北京",
+            machine_id="m2",
+        ),
+        make_offer(
+            platform="mornai",
+            service_kind="cloud",
+            gpu_model="A100_40",
+            display_name="A100_40",
+            free=1,
+            price_per_hour=None,
+            region=None,
+            machine_id=None,
+        ),
+    )
+    snap = Snapshot(
+        tuple(
+            SnapshotItem(target, offer)
+            for target, offer in zip("abc", offers)
+        ),
+        (),
+        "t",
+        3,
+        3,
+    )
+    return DashboardState(snap, None, "a", "b", False)
+
+
+class DesktopRecordsTests(unittest.TestCase):
+    def test_cells_include_day_week_month(self):
+        record = desktop_records(multi_state())[0]
+        self.assertEqual(
+            record.cells(),
+            (
+                "a",
+                "autodl",
+                "RTX 4090",
+                "西北B区",
+                "2/8",
+                "¥3.00",
+                "¥60.00",
+                "¥380.00",
+                "¥1200.00",
+                "正常",
+                "24G",
+            ),
+        )
+
+    def test_filter_platform_and_model(self):
+        records = desktop_records(multi_state())
+        self.assertEqual(
+            [r.offer.machine_id for r in filter_desktop_records(
+                records, platform="autodl"
+            )],
+            ["m1"],
+        )
+        self.assertEqual(
+            [r.offer.machine_id for r in filter_desktop_records(
+                records, model="A100_40"
+            )],
+            [None],
+        )
+
+    def test_filter_query(self):
+        records = desktop_records(multi_state())
+        self.assertEqual(
+            [r.offer.machine_id for r in filter_desktop_records(
+                records, query="4090"
+            )],
+            ["m1", "m2"],
+        )
+
+    def test_filter_max_price_skips_unknown(self):
+        records = desktop_records(multi_state())
+        self.assertEqual(
+            [r.offer.machine_id for r in filter_desktop_records(
+                records, max_price=2.5
+            )],
+            ["m2"],
+        )
+
+    def test_sort_price_none_last_both_ways(self):
+        records = desktop_records(multi_state())
+        asc = sort_desktop_records(records, "hour")
+        self.assertEqual(
+            [r.offer.machine_id for r in asc],
+            ["m2", "m1", None],
+        )
+        desc = sort_desktop_records(records, "hour", reverse=True)
+        self.assertEqual(
+            [r.offer.machine_id for r in desc],
+            ["m1", "m2", None],
+        )
+
+
+class DesktopAccountTests(unittest.TestCase):
+    def test_balance_and_expiry(self):
+        from types import SimpleNamespace
+
+        current = state()
+        state_with_account = DashboardState(
+            current.snapshot,
+            None,
+            "a",
+            "b",
+            False,
+            False,
+            "a",
+            False,
+            {"assets": 12.345, "low": True, "min": 20},
+            (
+                SimpleNamespace(
+                    uuid="u1",
+                    name="box",
+                    deadline="2026-12-08T04:00:00Z",
+                ),
+            ),
+        )
+        text = desktop_account_text(state_with_account)
+        self.assertIn("余额 ¥12.35", text)
+        self.assertIn("低于阈值", text)
+        self.assertIn("到期实例 1 台", text)
+        self.assertIn("2026-12-08 12:00:00 CST", text)
+
+    def test_account_error(self):
+        current = state()
+        text = desktop_account_text(
+            DashboardState(
+                current.snapshot, None, "a", "b", False,
+                False, "a", False, None, (), "token 失效",
+            )
+        )
+        self.assertIn("账户查询失败", text)
+        self.assertIn("token 失效", text)
+
+
+class DesktopHealthTests(unittest.TestCase):
+    def test_abnormal_target_lines(self):
+        current = state()
+        status = TargetStatus(
+            "a",
+            "autodl",
+            False,
+            "t",
+            last_success_at="2026-12-06T00:00:00Z",
+            error_count=2,
+            last_error="boom",
+            stale=True,
+        )
+        snap = Snapshot(
+            current.snapshot.items,
+            (),
+            "t",
+            0,
+            1,
+            (status,),
+        )
+        lines = desktop_health_lines(
+            DashboardState(snap, None, "a", "b", False)
+        )
+        text = "\n".join(lines)
+        self.assertIn("a (autodl)", text)
+        self.assertIn("数据已过期", text)
+        self.assertIn("错误 2 次", text)
+        self.assertIn("最后成功", text)
+        self.assertIn("boom", text)
+
+    def test_healthy_target_hidden(self):
+        current = state()
+        ok = TargetStatus("a", "autodl", True, "t")
+        snap = Snapshot(
+            current.snapshot.items,
+            (),
+            "t",
+            1,
+            1,
+            (ok,),
+        )
+        self.assertEqual(
+            desktop_health_lines(
+                DashboardState(snap, None, "a", "b", False)
+            ),
+            [],
+        )
+
+
+class DesktopMachineTests(unittest.TestCase):
+    def test_machine_rows(self):
+        offer = make_offer(
+            free=3,
+            price_per_hour=2.5,
+            extra={
+                "machine_alias": "4090-01",
+                "price_plans": plans(
+                    hour=2.5, day=50.0, week=300.0, month=900.0
+                ),
+            },
+        )
+        rows = desktop_machine_rows([offer])
+        self.assertEqual(
+            rows[0],
+            (
+                "4090-01",
+                "3/8",
+                "¥2.50",
+                "¥50.00",
+                "¥300.00",
+                "¥900.00",
+                "24G",
+            ),
+        )
+
+    def test_machine_query_only_for_region_scope(self):
+        region = desktop_records(multi_state())[0]
+        self.assertEqual(
+            machine_query_for(region),
+            ("西北B区", "RTX 4090"),
+        )
+        machine = desktop_records(
+            DashboardState(
+                Snapshot(
+                    (
+                        SnapshotItem(
+                            "a",
+                            make_offer(
+                                service_kind="machine",
+                                machine_id="m1",
+                            ),
+                        ),
+                    ),
+                    (),
+                    "t",
+                    1,
+                    1,
+                ),
+                None,
+                "a",
+                "b",
+                False,
+            )
+        )[0]
+        self.assertIsNone(machine_query_for(machine))
+
+
+class DesktopPrefsTests(unittest.TestCase):
+    def test_roundtrip(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "desktop.json"
+            prefs = {
+                "geometry": "1200x700",
+                "columns": {"gpu": 220, "region": 90},
+            }
+            save_desktop_prefs(prefs, path)
+            self.assertEqual(load_desktop_prefs(path), prefs)
+
+    def test_invalid_or_missing_returns_empty(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "desktop.json"
+            self.assertEqual(load_desktop_prefs(path), {})
+            path.write_text("{broken", encoding="utf-8")
+            self.assertEqual(load_desktop_prefs(path), {})
+            path.write_text(
+                '{"geometry": "bad", "columns": []}',
+                encoding="utf-8",
+            )
+            self.assertEqual(load_desktop_prefs(path), {})
 
 
 class DesktopMainTests(unittest.TestCase):

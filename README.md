@@ -398,6 +398,8 @@ cloudgpu web --config ~/.cloudgpu/config.json --host 0.0.0.0 --allow-lan
 cloudgpu desktop --config $env:USERPROFILE\.cloudgpu\config.json
 ```
 
+桌面端支持平台/型号筛选、搜索、最高时价、点击表头排序，表格直接显示按量/包日/包周/包月价格。选中 AutoDL 地区行后可点“查询机器明细”下钻到具体机器，双击机器打开租用页。详情里的链接可点击，也可用“复制链接”复制。窗口大小和列宽保存在 `~\.cloudgpu\desktop.json`。
+
 打包 exe：
 
 ```powershell
