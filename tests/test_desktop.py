@@ -15,6 +15,7 @@ from cloudgpu.desktop import (
     desktop_detail_lines,
     desktop_error_lines,
     desktop_health_lines,
+    desktop_health_rows,
     desktop_machine_rows,
     desktop_records,
     desktop_rows,
@@ -122,6 +123,31 @@ class DesktopRowsTests(unittest.TestCase):
         )
         self.assertIn("整机月价", text)
         self.assertIn("网卡", text)
+
+    def test_detail_lists_extra_fields_and_skips_secrets(self):
+        current = state()
+        offer = replace(
+            current.snapshot.items[0].offer,
+            extra={
+                "cpu_name": "Xeon 8255C",
+                "machine_alias": "4090-01",
+                "rent_deadline": "2026-12-20T00:00:00Z",
+                "raw": {"token": "secret"},
+                "api_token": "secret",
+            },
+        )
+        snap = Snapshot(
+            (SnapshotItem("a", offer),), (), "t", 1, 1
+        )
+        text = "\n".join(
+            desktop_detail_lines(
+                snap.items[0], snapshot_rows(snap)[0]
+            )
+        )
+        self.assertIn("CPU 型号: Xeon 8255C", text)
+        self.assertIn("机器别名: 4090-01", text)
+        self.assertIn("可租至: 2026-12-20 08:00:00 CST", text)
+        self.assertNotIn("secret", text)
 
     def test_error_lines(self):
         current = state()
@@ -267,6 +293,18 @@ class DesktopRecordsTests(unittest.TestCase):
             ["m2"],
         )
 
+    def test_filter_multiple_platforms_and_models(self):
+        records = desktop_records(multi_state())
+        selected = filter_desktop_records(
+            records,
+            platforms={"autodl", "gpushare"},
+            models={"RTX 4090", "NVIDIA RTX 4090"},
+        )
+        self.assertEqual(
+            [r.offer.machine_id for r in selected],
+            ["m1", "m2"],
+        )
+
     def test_sort_price_none_last_both_ways(self):
         records = desktop_records(multi_state())
         asc = sort_desktop_records(records, "hour")
@@ -352,6 +390,32 @@ class DesktopHealthTests(unittest.TestCase):
         self.assertIn("错误 2 次", text)
         self.assertIn("最后成功", text)
         self.assertIn("boom", text)
+
+    def test_health_rows(self):
+        current = state()
+        ok = TargetStatus(
+            "a", "autodl", True, "t",
+            last_success_at="2026-12-06T00:00:00Z",
+        )
+        bad = TargetStatus(
+            "b", "gpushare", False, "t",
+            error_count=3, last_error="boom",
+        )
+        snap = Snapshot(
+            current.snapshot.items,
+            (),
+            "t",
+            1,
+            2,
+            (ok, bad),
+        )
+        rows = desktop_health_rows(
+            DashboardState(snap, None, "a", "b", False)
+        )
+        self.assertEqual(rows[0][2], "正常")
+        self.assertEqual(rows[1][2], "错误")
+        self.assertEqual(rows[1][4], 3)
+        self.assertEqual(rows[1][5], "boom")
 
     def test_healthy_target_hidden(self):
         current = state()

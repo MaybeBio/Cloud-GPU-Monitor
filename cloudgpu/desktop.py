@@ -48,6 +48,46 @@ _SORT_KEYS = {
     "target", "platform", "gpu", "region", "free",
     "hour", "day", "week", "month", "state", "vram",
 }
+_EXTRA_LABELS = {
+    "machine_alias": "机器别名",
+    "machine_name": "机器名",
+    "description": "机器描述",
+    "gpu_used": "已用 GPU",
+    "gpu_order_num": "已订卡数",
+    "binding_instance_num": "绑定实例数",
+    "max_instance_num": "实例上限",
+    "health_status": "健康状态",
+    "heart_status": "心跳状态",
+    "machine_source": "机器来源",
+    "created_at": "上架时间",
+    "update_at": "更新时间",
+    "enable_container_pro": "容器 Pro",
+    "machine_tags": "机器标签",
+    "rent_deadline": "可租至",
+    "disk_expand_price": "扩容价格",
+    "max_instance_disk_size": "数据盘",
+    "max_data_disk_expand_size": "可扩容空间",
+    "disk_type": "磁盘类型",
+    "driver_version": "驱动版本",
+    "floating_point_hash_rate": "算力",
+    "cpu_name": "CPU 型号",
+    "cpu_per_gpu": "每卡 CPU 核",
+    "mem_per_gpu": "每卡内存",
+    "highest_cuda_version": "最高 CUDA",
+    "price_per_month": "整机月价",
+    "gpu_num": "整机 GPU",
+    "memory_gb": "内存",
+    "disk": "磁盘",
+    "nic": "网卡",
+    "channel": "渠道",
+    "os_name": "操作系统",
+    "min_cuda_version": "最低 CUDA",
+    "net_upload_mbps": "上行带宽",
+    "net_download_mbps": "下行带宽",
+    "cpu_cores": "CPU 核数",
+    "physical_cpu_num": "物理 CPU 核",
+}
+_SKIP_EXTRA = {"raw", "machine_sku_info", "price_plans"}
 
 
 @dataclass(frozen=True)
@@ -179,6 +219,34 @@ def desktop_health_lines(state) -> list:
     return lines
 
 
+def desktop_health_rows(state) -> list:
+    snapshot = state.snapshot
+    rows = []
+    for status in (
+        getattr(snapshot, "target_statuses", ()) or ()
+        if snapshot else ()
+    ):
+        if status.stale:
+            text = "过期"
+        elif status.error_count:
+            text = "错误"
+        elif status.ok:
+            text = "正常"
+        else:
+            text = "未知"
+        rows.append(
+            (
+                status.target,
+                status.platform,
+                text,
+                format_cst(status.last_success_at),
+                status.error_count,
+                status.last_error or "-",
+            )
+        )
+    return rows
+
+
 def desktop_records(state) -> list:
     snapshot = state.snapshot
     if snapshot is None:
@@ -199,17 +267,35 @@ def filter_desktop_records(
     *,
     platform=_ALL,
     model=_ALL,
+    platforms=(),
+    models=(),
     query="",
     max_price=None,
 ):
     text = (query or "").strip().lower()
+    platform_set = {
+        value for value in platforms
+        if value and value != _ALL
+    }
+    model_set = {
+        value for value in models
+        if value and value != _ALL
+    }
     result = []
     for record in records:
         offer = record.offer
-        if platform and platform != _ALL and offer.platform != platform:
-            continue
-        if model and model != _ALL and offer.gpu_model != model:
-            continue
+        if platform_set:
+            if offer.platform not in platform_set:
+                continue
+        elif platform and platform != _ALL:
+            if offer.platform != platform:
+                continue
+        if model_set:
+            if offer.gpu_model not in model_set:
+                continue
+        elif model and model != _ALL:
+            if offer.gpu_model != model:
+                continue
         if text:
             haystack = " ".join(
                 str(value or "")
@@ -271,6 +357,31 @@ def sort_desktop_records(records, key, reverse=False) -> list:
     return present + missing
 
 
+def _detail_value(key, value):
+    if isinstance(value, bool):
+        return "是" if value else "否"
+    if isinstance(value, (list, tuple)):
+        if key == "machine_tags":
+            return "、".join(str(item) for item in value)
+        return json.dumps(value, ensure_ascii=False)
+    if isinstance(value, dict):
+        return json.dumps(value, ensure_ascii=False)
+    if key in ("rent_deadline", "deadline", "created_at", "update_at"):
+        return format_cst(value)
+    if key in ("memory_gb", "mem_per_gpu"):
+        return f"{value}G"
+    if key in (
+        "max_instance_disk_size",
+        "max_data_disk_expand_size",
+    ):
+        return f"{value}G"
+    if key == "gpu_num":
+        return f"{value} 张"
+    if key.startswith("price"):
+        return format_price(value)
+    return str(value)
+
+
 def desktop_detail_lines(item=None, row=None, *, offer=None, target=None):
     if offer is None:
         offer = item.offer
@@ -279,55 +390,87 @@ def desktop_detail_lines(item=None, row=None, *, offer=None, target=None):
     extra = offer.extra or {}
     status = (row or {}).get("target_status") or {}
     lines = [
+        f"{offer.gpu_model}  {format_free(offer.free, offer.total)}",
+        "",
+        "── 基本信息 ──",
         f"Target: {target}",
         f"平台: {offer.platform}",
         f"类型: {offer.service_kind or '-'}",
         f"型号: {offer.gpu_model}",
+        f"显示名称: {offer.display_name or '-'}",
+        f"描述: {offer.description or '-'}",
         f"地区: {offer.region or '-'}",
+        f"显存: {_detail_value('gpu_memory_gb', offer.gpu_memory_gb) if offer.gpu_memory_gb is not None else '-'}",
         f"空闲/总量: {format_free(offer.free, offer.total)}",
-        f"机器: {offer.machine_id or '-'}",
-        f"最后成功: {format_cst(status.get('last_success_at'))}",
-        f"错误次数: {status.get('error_count', 0)}",
+        f"机器 ID: {offer.machine_id or '-'}",
+        f"计费方式: {offer.charge_type or '-'}",
+        f"按量/时: {format_price(offer.price_per_hour)}",
+        f"检查时间: {format_cst(offer.checked_at)}",
+        "",
+        "── 价格方案 ──",
     ]
+    plans = [
+        plan for plan in (extra.get("price_plans") or ())
+        if isinstance(plan, dict)
+    ]
+    if plans:
+        for plan in plans:
+            unit = _PLAN_LABELS.get(
+                plan.get("unit"), plan.get("unit", "")
+            )
+            text = (
+                f"{unit}: {format_price(plan.get('price'))}"
+            )
+            original = plan.get("original")
+            member = plan.get("member")
+            if (
+                original is not None
+                and original != plan.get("price")
+            ):
+                text += f"  原价 {format_price(original)}"
+            if member is not None and member != plan.get("price"):
+                text += f"  会员 {format_price(member)}"
+            lines.append(text)
+    else:
+        lines.append("暂无价格方案")
+
+    lines.extend(["", "── 机器规格与平台字段 ──"])
+    found = False
+    for key, value in extra.items():
+        if key in _SKIP_EXTRA or value is None or value == "":
+            continue
+        lowered = str(key).lower()
+        if any(
+            word in lowered
+            for word in (
+                "token", "secret", "password",
+                "cookie", "authorization",
+            )
+        ):
+            continue
+        label = _EXTRA_LABELS.get(key, key)
+        lines.append(f"{label}: {_detail_value(key, value)}")
+        found = True
+    if not found:
+        lines.append("暂无更多机器字段")
+
+    lines.extend(
+        [
+            "",
+            "── 监控状态 ──",
+            f"最后成功: {format_cst(status.get('last_success_at'))}",
+            f"错误次数: {status.get('error_count', 0)}",
+            f"数据过期: {'是' if status.get('stale') else '否'}",
+        ]
+    )
     if status.get("last_error"):
         lines.append(f"最近错误: {status['last_error']}")
-    for plan in extra.get("price_plans") or ():
-        if not isinstance(plan, dict):
-            continue
-        unit = _PLAN_LABELS.get(
-            plan.get("unit"), plan.get("unit", "")
-        )
-        lines.append(f"{unit}: {format_price(plan.get('price'))}")
-    for key, label in (
-        ("price_per_month", "整机月价"),
-        ("gpu_num", "整机 GPU"),
-        ("gpu_used", "已用 GPU"),
-        ("cpu_name", "CPU"),
-        ("cpu_per_gpu", "每卡 CPU 核"),
-        ("mem_per_gpu", "每卡内存"),
-        ("memory_gb", "内存"),
-        ("disk", "磁盘"),
-        ("disk_type", "磁盘类型"),
-        ("nic", "网卡"),
-        ("channel", "渠道"),
-        ("driver_version", "驱动"),
-        ("highest_cuda_version", "CUDA"),
-        ("rent_deadline", "可租至"),
-    ):
-        value = extra.get(key)
-        if value is None:
-            continue
-        if key == "price_per_month":
-            value = format_price(value)
-        elif key in ("memory_gb", "mem_per_gpu"):
-            value = f"{value}G"
-        elif key == "gpu_num":
-            value = f"{value} 张"
-        elif key == "rent_deadline":
-            value = format_cst(value)
-        lines.append(f"{label}: {value}")
     if offer.url:
-        lines.append(f"链接: {offer.url}")
+        lines.extend(["", f"链接: {offer.url}"])
+    if offer.platform == "autodl" and offer.service_kind == "region":
+        lines.append(
+            "提示: 地区汇总行没有单机链接，请用“查询机器明细”选择具体机器"
+        )
     return lines
 
 
@@ -464,7 +607,210 @@ def main(argv=None) -> int:
     return 0
 
 
+class _MultiSelect:
+    """按钮 + 弹出复选列表，模拟 Web 端的多选下拉。"""
+
+    def __init__(
+        self, parent, title, tk, ttk, on_change, width=18
+    ) -> None:
+        self.parent = parent
+        self.title = title
+        self.tk = tk
+        self.ttk = ttk
+        self.on_change = on_change
+        self.values = []
+        self.selected = set()
+        self.text = tk.StringVar(value=title)
+        self.button = tk.Button(
+            parent,
+            textvariable=self.text,
+            command=self.open,
+            width=width,
+            anchor="w",
+            bg="#ffffff",
+            fg="#172033",
+            activebackground="#eef4ff",
+            relief="flat",
+            bd=0,
+            padx=8,
+            pady=5,
+            cursor="hand2",
+            highlightthickness=1,
+            highlightbackground="#dbe2ea",
+        )
+
+    def set_options(self, values) -> None:
+        self.values = list(values)
+        allowed = set(self.values)
+        self.selected &= allowed
+        self._update_text()
+
+    def get(self):
+        return tuple(sorted(self.selected))
+
+    def _update_text(self) -> None:
+        if self.selected:
+            self.text.set(
+                f"{self.title} {len(self.selected)} 项"
+            )
+        else:
+            self.text.set(f"全部{self.title}")
+
+    def open(self) -> None:
+        tk = self.tk
+        top = tk.Toplevel(self.parent)
+        top.title(f"选择{self.title}")
+        top.configure(bg="#ffffff")
+        top.transient(self.parent.winfo_toplevel())
+        top.geometry("340x460")
+        top.minsize(280, 320)
+
+        header = tk.Frame(top, bg="#ffffff", padx=12, pady=10)
+        header.pack(fill="x")
+        tk.Label(
+            header,
+            text=f"选择{self.title}（可多选）",
+            bg="#ffffff",
+            fg="#172033",
+            anchor="w",
+            font=("Segoe UI", 10, "bold"),
+        ).pack(side="left")
+
+        body = tk.Frame(top, bg="#ffffff", padx=12)
+        body.pack(fill="both", expand=True)
+        canvas = tk.Canvas(
+            body, bg="#ffffff", highlightthickness=0
+        )
+        scroll = self.ttk.Scrollbar(
+            body, orient="vertical", command=canvas.yview
+        )
+        canvas.configure(yscrollcommand=scroll.set)
+        canvas.pack(side="left", fill="both", expand=True)
+        scroll.pack(side="right", fill="y")
+        inner = tk.Frame(canvas, bg="#ffffff")
+        window = canvas.create_window(
+            (0, 0), window=inner, anchor="nw"
+        )
+
+        def resize(event):
+            canvas.itemconfigure(window, width=event.width)
+
+        canvas.bind("<Configure>", resize)
+        inner.bind(
+            "<Configure>",
+            lambda event: canvas.configure(
+                scrollregion=canvas.bbox("all")
+            ),
+        )
+
+        variables = {}
+        if not self.values:
+            tk.Label(
+                inner,
+                text="暂无可选项",
+                bg="#ffffff",
+                fg="#64748b",
+                anchor="w",
+            ).pack(fill="x", pady=8)
+        for value in self.values:
+            var = tk.BooleanVar(value=value in self.selected)
+            variables[value] = var
+            check = tk.Checkbutton(
+                inner,
+                text=value,
+                variable=var,
+                anchor="w",
+                bg="#ffffff",
+                fg="#172033",
+                activebackground="#ffffff",
+                activeforeground="#172033",
+                selectcolor="#e8f0fe",
+                relief="flat",
+                bd=0,
+                padx=4,
+                pady=2,
+                font=("Segoe UI", 9),
+            )
+            check.pack(fill="x")
+
+        footer = tk.Frame(top, bg="#ffffff", padx=12, pady=10)
+        footer.pack(fill="x")
+        tk.Button(
+            footer,
+            text="全选",
+            command=lambda: [v.set(True) for v in variables.values()],
+            relief="flat",
+            bg="#eef2f7",
+            fg="#172033",
+            padx=10,
+            pady=4,
+            cursor="hand2",
+        ).pack(side="left")
+        tk.Button(
+            footer,
+            text="清空",
+            command=lambda: [v.set(False) for v in variables.values()],
+            relief="flat",
+            bg="#eef2f7",
+            fg="#172033",
+            padx=10,
+            pady=4,
+            cursor="hand2",
+        ).pack(side="left", padx=(6, 0))
+
+        def cancel():
+            top.destroy()
+
+        def confirm():
+            self.selected = {
+                value for value, variable in variables.items()
+                if variable.get()
+            }
+            self._update_text()
+            top.destroy()
+            self.on_change()
+
+        tk.Button(
+            footer,
+            text="取消",
+            command=cancel,
+            relief="flat",
+            bg="#ffffff",
+            fg="#64748b",
+            padx=10,
+            pady=4,
+            cursor="hand2",
+        ).pack(side="right")
+        tk.Button(
+            footer,
+            text="确定",
+            command=confirm,
+            relief="flat",
+            bg="#2563eb",
+            fg="#ffffff",
+            activebackground="#1d4ed8",
+            activeforeground="#ffffff",
+            padx=14,
+            pady=4,
+            cursor="hand2",
+        ).pack(side="right", padx=(0, 6))
+
+        top.bind("<Escape>", lambda event: cancel())
+        top.grab_set()
+        top.focus_set()
+
+
 class DesktopApp:
+    BG = "#f3f5f9"
+    PANEL = "#ffffff"
+    LINE = "#dbe2ea"
+    TEXT = "#172033"
+    MUTED = "#64748b"
+    ACCENT = "#2563eb"
+    ACCENT_SOFT = "#e8f0fe"
+    RED = "#dc2626"
+    AMBER = "#b45309"
+
     def __init__(self, root, service, config_path, tk, ttk) -> None:
         self.root = root
         self.service = service
@@ -480,90 +826,252 @@ class DesktopApp:
         self._records = []
         self.sort_key = None
         self.sort_reverse = False
+        self.drawer_open = False
+        self._last_record_key = None
         self.prefs = load_desktop_prefs()
+        self.font = (
+            "Segoe UI" if sys.platform == "win32" else "Helvetica"
+        )
 
         root.title("cloudgpu 空闲监控")
-        root.geometry(self.prefs.get("geometry", "1280x760"))
-        root.minsize(900, 600)
+        root.geometry(self.prefs.get("geometry", "1280x800"))
+        root.minsize(980, 680)
+        root.configure(bg=self.BG)
+        root.option_add("*Font", (self.font, 9))
+        self._setup_style()
 
-        toolbar = tk.Frame(root, padx=10, pady=8)
-        toolbar.pack(fill="x")
-        tk.Label(toolbar, text=config_path).pack(side="left")
-        self.copy_button = tk.Button(
-            toolbar, text="复制链接", command=self._copy_link
+        self._build_header()
+        self.notebook = ttk.Notebook(root)
+        self.notebook.pack(
+            fill="both", expand=True, padx=12, pady=(0, 10)
         )
-        self.copy_button.pack(side="right")
-        self.open_button = tk.Button(
-            toolbar, text="打开链接", command=self._open_link
-        )
-        self.open_button.pack(side="right")
-        self.machine_button = tk.Button(
-            toolbar,
-            text="查询机器明细",
-            command=self._open_machines,
-        )
-        self.machine_button.pack(side="right")
-        tk.Button(
-            toolbar, text="立即刷新", command=self.refresh
-        ).pack(side="right")
+        self.inventory = tk.Frame(self.notebook, bg=self.BG)
+        self.health_page = tk.Frame(self.notebook, bg=self.BG)
+        self.notebook.add(self.inventory, text="库存监控")
+        self.notebook.add(self.health_page, text="健康状态")
+        self._build_inventory()
+        self._build_health_page()
+        self._build_drawer()
 
-        filters = tk.Frame(root, padx=10)
-        filters.pack(fill="x", pady=(0, 6))
-        tk.Label(filters, text="平台").pack(side="left")
-        self.platform_var = tk.StringVar(value=_ALL)
-        self.platform_box = ttk.Combobox(
+        self._update_actions()
+        self.service.start()
+        self._poll()
+        root.protocol("WM_DELETE_WINDOW", self.close)
+
+    def _setup_style(self) -> None:
+        style = self.ttk.Style()
+        themes = style.theme_names()
+        if sys.platform == "win32" and "vista" in themes:
+            style.theme_use("vista")
+        elif "clam" in themes:
+            style.theme_use("clam")
+        style.configure(
+            "Treeview",
+            rowheight=28,
+            font=(self.font, 9),
+            background=self.PANEL,
+            fieldbackground=self.PANEL,
+            borderwidth=0,
+        )
+        style.configure(
+            "Treeview.Heading",
+            font=(self.font, 9, "bold"),
+            background="#eef2f7",
+            foreground=self.TEXT,
+            relief="flat",
+            padding=(6, 6),
+        )
+        style.map(
+            "Treeview",
+            background=[("selected", "#dbeafe")],
+            foreground=[("selected", self.TEXT)],
+        )
+        style.configure(
+            "TNotebook",
+            background=self.BG,
+            borderwidth=0,
+            tabmargins=(0, 0, 0, 0),
+        )
+        style.configure(
+            "TNotebook.Tab",
+            padding=(18, 8),
+            font=(self.font, 9),
+        )
+        style.map(
+            "TNotebook.Tab",
+            background=[("selected", self.PANEL)],
+            foreground=[("selected", self.ACCENT)],
+        )
+
+    def _button(
+        self, parent, text, command, *, accent=False, width=None
+    ):
+        if accent:
+            bg = self.ACCENT
+            fg = "#ffffff"
+            active_bg = "#1d4ed8"
+            active_fg = "#ffffff"
+            border = self.ACCENT
+        else:
+            bg = self.PANEL
+            fg = self.TEXT
+            active_bg = self.ACCENT_SOFT
+            active_fg = self.TEXT
+            border = self.LINE
+        return self.tk.Button(
+            parent,
+            text=text,
+            command=command,
+            width=width,
+            bg=bg,
+            fg=fg,
+            activebackground=active_bg,
+            activeforeground=active_fg,
+            relief="flat",
+            bd=0,
+            padx=12,
+            pady=5,
+            cursor="hand2",
+            highlightthickness=1,
+            highlightbackground=border,
+            font=(self.font, 9),
+        )
+
+    def _build_header(self) -> None:
+        header = self.tk.Frame(
+            self.root, bg=self.PANEL, padx=16, pady=10
+        )
+        header.pack(fill="x")
+        left = self.tk.Frame(header, bg=self.PANEL)
+        left.pack(side="left", fill="x", expand=True)
+        self.tk.Label(
+            left,
+            text="cloudgpu 空闲监控",
+            bg=self.PANEL,
+            fg=self.TEXT,
+            font=(self.font, 15, "bold"),
+            anchor="w",
+        ).pack(fill="x")
+        self.tk.Label(
+            left,
+            text=self.config_path,
+            bg=self.PANEL,
+            fg=self.MUTED,
+            font=(self.font, 8),
+            anchor="w",
+        ).pack(fill="x")
+        self.status = self.tk.StringVar(value="等待第一次刷新…")
+        self.tk.Label(
+            left,
+            textvariable=self.status,
+            bg=self.PANEL,
+            fg=self.MUTED,
+            anchor="w",
+        ).pack(fill="x", pady=(4, 0))
+        self.account = self.tk.StringVar()
+        self.account_label = self.tk.Label(
+            left,
+            textvariable=self.account,
+            bg=self.PANEL,
+            fg=self.MUTED,
+            anchor="w",
+        )
+        self.account_label.pack(fill="x")
+
+        actions = self.tk.Frame(header, bg=self.PANEL)
+        actions.pack(side="right", anchor="n")
+        self._button(
+            actions, "立即刷新", self.refresh, accent=True
+        ).pack(side="left", padx=(0, 6))
+        self.machine_button = self._button(
+            actions, "查询机器明细", self._open_machines
+        )
+        self.machine_button.pack(side="left", padx=(0, 6))
+        self.open_button = self._button(
+            actions, "打开链接", self._open_link
+        )
+        self.open_button.pack(side="left", padx=(0, 6))
+        self.copy_button = self._button(
+            actions, "复制链接", self._copy_link
+        )
+        self.copy_button.pack(side="left")
+
+    def _build_inventory(self) -> None:
+        filters = self.tk.Frame(
+            self.inventory,
+            bg=self.PANEL,
+            padx=12,
+            pady=10,
+            highlightthickness=1,
+            highlightbackground=self.LINE,
+        )
+        filters.pack(fill="x", padx=8, pady=(8, 6))
+        self.tk.Label(
+            filters, text="平台", bg=self.PANEL, fg=self.MUTED
+        ).pack(side="left")
+        self.platform_select = _MultiSelect(
+            filters, "平台", self.tk, self.ttk, self._render,
+            width=14,
+        )
+        self.platform_select.button.pack(
+            side="left", padx=(6, 12)
+        )
+        self.tk.Label(
+            filters, text="型号", bg=self.PANEL, fg=self.MUTED
+        ).pack(side="left")
+        self.model_select = _MultiSelect(
+            filters, "型号", self.tk, self.ttk, self._render,
+            width=20,
+        )
+        self.model_select.button.pack(
+            side="left", padx=(6, 12)
+        )
+        self.tk.Label(
+            filters, text="搜索", bg=self.PANEL, fg=self.MUTED
+        ).pack(side="left")
+        self.search_var = self.tk.StringVar()
+        search = self.tk.Entry(
             filters,
-            textvariable=self.platform_var,
-            values=[_ALL],
-            state="readonly",
-            width=12,
+            textvariable=self.search_var,
+            width=18,
+            relief="flat",
+            highlightthickness=1,
+            highlightbackground=self.LINE,
+            highlightcolor=self.ACCENT,
         )
-        self.platform_box.pack(side="left", padx=(4, 10))
-        self.platform_box.bind(
-            "<<ComboboxSelected>>", lambda event: self._render()
-        )
-
-        tk.Label(filters, text="型号").pack(side="left")
-        self.model_var = tk.StringVar(value=_ALL)
-        self.model_box = ttk.Combobox(
+        search.pack(side="left", padx=(6, 12))
+        search.bind("<KeyRelease>", lambda event: self._render())
+        self.tk.Label(
+            filters, text="最高时价", bg=self.PANEL, fg=self.MUTED
+        ).pack(side="left")
+        self.max_price_var = self.tk.StringVar()
+        price = self.tk.Entry(
             filters,
-            textvariable=self.model_var,
-            values=[_ALL],
-            state="readonly",
-            width=22,
+            textvariable=self.max_price_var,
+            width=8,
+            relief="flat",
+            highlightthickness=1,
+            highlightbackground=self.LINE,
+            highlightcolor=self.ACCENT,
         )
-        self.model_box.pack(side="left", padx=(4, 10))
-        self.model_box.bind(
-            "<<ComboboxSelected>>", lambda event: self._render()
-        )
-
-        tk.Label(filters, text="搜索").pack(side="left")
-        self.search_var = tk.StringVar()
-        search = tk.Entry(
-            filters, textvariable=self.search_var, width=18
-        )
-        search.pack(side="left", padx=(4, 10))
-        search.bind(
-            "<KeyRelease>", lambda event: self._render()
-        )
-
-        tk.Label(filters, text="最高时价").pack(side="left")
-        self.max_price_var = tk.StringVar()
-        price = tk.Entry(
-            filters, textvariable=self.max_price_var, width=8
-        )
-        price.pack(side="left", padx=(4, 10))
-        price.bind(
-            "<KeyRelease>", lambda event: self._render()
-        )
-        tk.Button(
-            filters, text="清除筛选", command=self._clear_filters
+        price.pack(side="left", padx=(6, 12))
+        price.bind("<KeyRelease>", lambda event: self._render())
+        self._button(
+            filters, "清除筛选", self._clear_filters
         ).pack(side="left")
 
-        table_frame = tk.Frame(root)
-        table_frame.pack(fill="both", expand=True, padx=10)
-        self.tree = ttk.Treeview(
-            table_frame,
+        card = self.tk.Frame(
+            self.inventory,
+            bg=self.PANEL,
+            highlightthickness=1,
+            highlightbackground=self.LINE,
+        )
+        card.pack(
+            fill="both", expand=True, padx=8, pady=(0, 8)
+        )
+        self.card = card
+        self.tree = self.ttk.Treeview(
+            card,
             columns=tuple(key for key, _, _ in _COLUMNS),
             show="headings",
             selectmode="browse",
@@ -580,19 +1088,29 @@ class DesktopApp:
                 width=widths.get(key, width),
                 anchor="w",
             )
-        self.tree.tag_configure("error", foreground="#c0392b")
-        self.tree.tag_configure("stale", foreground="#b8860b")
+        self.tree.tag_configure(
+            "odd", background="#fbfcfe"
+        )
+        self.tree.tag_configure(
+            "even", background=self.PANEL
+        )
+        self.tree.tag_configure(
+            "error", foreground=self.RED
+        )
+        self.tree.tag_configure(
+            "stale", foreground=self.AMBER
+        )
         self.tree.grid(row=0, column=0, sticky="nsew")
-        yscroll = ttk.Scrollbar(
-            table_frame, orient="vertical", command=self.tree.yview
+        yscroll = self.ttk.Scrollbar(
+            card, orient="vertical", command=self.tree.yview
         )
         yscroll.grid(row=0, column=1, sticky="ns")
-        xscroll = ttk.Scrollbar(
-            table_frame, orient="horizontal", command=self.tree.xview
+        xscroll = self.ttk.Scrollbar(
+            card, orient="horizontal", command=self.tree.xview
         )
         xscroll.grid(row=1, column=0, sticky="ew")
-        table_frame.grid_rowconfigure(0, weight=1)
-        table_frame.grid_columnconfigure(0, weight=1)
+        card.grid_rowconfigure(0, weight=1)
+        card.grid_columnconfigure(0, weight=1)
         self.tree.configure(
             yscrollcommand=yscroll.set,
             xscrollcommand=xscroll.set,
@@ -601,46 +1119,200 @@ class DesktopApp:
             "<<TreeviewSelect>>", self._show_detail
         )
         self.tree.bind(
-            "<Double-1>", lambda event: self._open_link()
+            "<Button-1>",
+            lambda event: self.root.after_idle(
+                self._show_detail
+            ),
+        )
+        self.tree.bind(
+            "<Double-1>", lambda event: self._activate_record()
         )
 
-        self.status = tk.StringVar(value="等待第一次刷新…")
-        tk.Label(
-            root, textvariable=self.status, anchor="w"
-        ).pack(fill="x", padx=10, pady=(6, 0))
-        self.account = tk.StringVar()
-        self.account_label = tk.Label(
-            root, textvariable=self.account, anchor="w"
+    def _build_health_page(self) -> None:
+        summary = self.tk.Frame(
+            self.health_page,
+            bg=self.PANEL,
+            padx=14,
+            pady=12,
+            highlightthickness=1,
+            highlightbackground=self.LINE,
         )
-        self.account_label.pack(fill="x", padx=10)
-        self._account_fg = self.account_label.cget("foreground")
+        summary.pack(fill="x", padx=8, pady=(8, 6))
+        self.health_summary = self.tk.StringVar(
+            value="等待第一次刷新"
+        )
+        self.tk.Label(
+            summary,
+            textvariable=self.health_summary,
+            bg=self.PANEL,
+            fg=self.TEXT,
+            anchor="w",
+            font=(self.font, 10, "bold"),
+        ).pack(fill="x")
+        self.health_hint = self.tk.StringVar(value="")
+        self.tk.Label(
+            summary,
+            textvariable=self.health_hint,
+            bg=self.PANEL,
+            fg=self.MUTED,
+            anchor="w",
+        ).pack(fill="x")
 
-        tk.Label(
-            root, text="健康状态与错误", anchor="w"
-        ).pack(fill="x", padx=10, pady=(4, 0))
-        self.errors = tk.Text(
-            root, height=4, wrap="word", state="disabled"
+        card = self.tk.Frame(
+            self.health_page,
+            bg=self.PANEL,
+            highlightthickness=1,
+            highlightbackground=self.LINE,
         )
-        self.errors.pack(fill="x", padx=10)
+        card.pack(
+            fill="both", expand=True, padx=8, pady=(0, 6)
+        )
+        columns = (
+            ("target", "Target", 170),
+            ("platform", "平台", 90),
+            ("state", "状态", 70),
+            ("last_success", "最后成功", 190),
+            ("errors", "错误次数", 80),
+            ("last_error", "最近错误", 460),
+        )
+        self.health_tree = self.ttk.Treeview(
+            card,
+            columns=tuple(key for key, _, _ in columns),
+            show="headings",
+        )
+        for key, label, width in columns:
+            self.health_tree.heading(key, text=label)
+            self.health_tree.column(
+                key, width=width, anchor="w"
+            )
+        self.health_tree.tag_configure(
+            "error", foreground=self.RED
+        )
+        self.health_tree.tag_configure(
+            "stale", foreground=self.AMBER
+        )
+        self.health_tree.grid(row=0, column=0, sticky="nsew")
+        yscroll = self.ttk.Scrollbar(
+            card,
+            orient="vertical",
+            command=self.health_tree.yview,
+        )
+        yscroll.grid(row=0, column=1, sticky="ns")
+        card.grid_rowconfigure(0, weight=1)
+        card.grid_columnconfigure(0, weight=1)
+        self.health_tree.configure(yscrollcommand=yscroll.set)
 
-        tk.Label(
-            root, text="选中详情", anchor="w"
-        ).pack(fill="x", padx=10, pady=(4, 0))
-        self.detail = tk.Text(
-            root, height=8, wrap="word", state="disabled"
+        self.tk.Label(
+            self.health_page,
+            text="错误详情",
+            bg=self.BG,
+            fg=self.MUTED,
+            anchor="w",
+        ).pack(fill="x", padx=10)
+        self.errors = self.tk.Text(
+            self.health_page,
+            height=7,
+            wrap="word",
+            state="disabled",
+            bg=self.PANEL,
+            fg=self.TEXT,
+            relief="flat",
+            highlightthickness=1,
+            highlightbackground=self.LINE,
+            padx=10,
+            pady=8,
         )
-        self.detail.pack(fill="x", padx=10, pady=(0, 8))
+        self.errors.pack(
+            fill="x", padx=8, pady=(2, 8)
+        )
+
+    def _build_drawer(self) -> None:
+        self.drawer = self.tk.Frame(
+            self.card,
+            bg=self.PANEL,
+            width=500,
+            highlightthickness=1,
+            highlightbackground=self.LINE,
+        )
+        head = self.tk.Frame(
+            self.drawer, bg=self.PANEL, padx=14, pady=10
+        )
+        head.pack(fill="x")
+        self.drawer_title = self.tk.StringVar(
+            value="机器详情"
+        )
+        self.tk.Label(
+            head,
+            textvariable=self.drawer_title,
+            bg=self.PANEL,
+            fg=self.TEXT,
+            font=(self.font, 12, "bold"),
+            anchor="w",
+        ).pack(side="left", fill="x", expand=True)
+        self.tk.Button(
+            head,
+            text="关闭",
+            command=self._hide_drawer,
+            bg=self.PANEL,
+            fg=self.MUTED,
+            activebackground=self.PANEL,
+            relief="flat",
+            bd=0,
+            cursor="hand2",
+        ).pack(side="right")
+
+        footer = self.tk.Frame(
+            self.drawer, bg=self.PANEL, padx=10, pady=10
+        )
+        footer.pack(side="bottom", fill="x")
+        self._button(
+            footer, "打开链接", self._open_link
+        ).pack(side="left")
+        self._button(
+            footer, "复制链接", self._copy_link
+        ).pack(side="left", padx=(6, 0))
+
+        body = self.tk.Frame(self.drawer, bg=self.PANEL)
+        body.pack(fill="both", expand=True, padx=10)
+        self.detail = self.tk.Text(
+            body,
+            wrap="word",
+            state="disabled",
+            bg=self.PANEL,
+            fg=self.TEXT,
+            relief="flat",
+            bd=0,
+            padx=4,
+            pady=4,
+            cursor="arrow",
+            font=(self.font, 10),
+            spacing1=1,
+            spacing3=2,
+        )
+        scroll = self.ttk.Scrollbar(
+            body, orient="vertical", command=self.detail.yview
+        )
+        self.detail.configure(yscrollcommand=scroll.set)
+        self.detail.pack(side="left", fill="both", expand=True)
+        scroll.pack(side="right", fill="y")
         self.detail.tag_configure(
-            "link", foreground="#2f6fdb", underline=True
+            "title", font=(self.font, 14, "bold"),
+            foreground=self.TEXT, spacing3=4,
+        )
+        self.detail.tag_configure(
+            "section", font=(self.font, 9, "bold"),
+            foreground=self.ACCENT, spacing1=8, spacing3=3,
+        )
+        self.detail.tag_configure(
+            "label", foreground=self.MUTED
+        )
+        self.detail.tag_configure(
+            "link", foreground=self.ACCENT, underline=True
         )
         self.detail.tag_bind(
             "link", "<Button-1>", lambda event: self._open_link()
         )
 
-        self._update_actions()
-        self.service.start()
-        self._poll()
-        root.protocol("WM_DELETE_WINDOW", self.close)
 
     def refresh(self) -> None:
         if (
@@ -665,12 +1337,6 @@ class DesktopApp:
         self._render(self.service.state())
         self.after_id = self.root.after(1000, self._poll)
 
-    def _filter_platform(self):
-        return self.platform_var.get() or _ALL
-
-    def _filter_model(self):
-        return self.model_var.get() or _ALL
-
     def _max_price(self):
         text = self.max_price_var.get().strip()
         if not text:
@@ -692,17 +1358,8 @@ class DesktopApp:
                 if record.offer.gpu_model
             }
         )
-        self._set_options(
-            self.platform_box, self.platform_var, platforms
-        )
-        self._set_options(self.model_box, self.model_var, models)
-
-    def _set_options(self, box, variable, values) -> None:
-        options = tuple([_ALL] + values)
-        if tuple(box["values"]) != options:
-            box["values"] = options
-        if variable.get() not in options:
-            variable.set(_ALL)
+        self.platform_select.set_options(platforms)
+        self.model_select.set_options(models)
 
     def _sort_by(self, key) -> None:
         if self.sort_key == key:
@@ -721,8 +1378,10 @@ class DesktopApp:
             self.tree.heading(key, text=text)
 
     def _clear_filters(self) -> None:
-        self.platform_var.set(_ALL)
-        self.model_var.set(_ALL)
+        self.platform_select.selected.clear()
+        self.platform_select._update_text()
+        self.model_select.selected.clear()
+        self.model_select._update_text()
         self.search_var.set("")
         self.max_price_var.set("")
         self._render()
@@ -775,8 +1434,8 @@ class DesktopApp:
 
         filtered = filter_desktop_records(
             records,
-            platform=self._filter_platform(),
-            model=self._filter_model(),
+            platforms=self.platform_select.get(),
+            models=self.model_select.get(),
             query=self.search_var.get(),
             max_price=self._max_price(),
         )
@@ -792,17 +1451,17 @@ class DesktopApp:
             self.tree.delete(item)
         for index, record in enumerate(filtered):
             status = record.row.get("target_status") or {}
-            tags = ()
+            tags = ["odd" if index % 2 else "even"]
             if status.get("stale"):
-                tags = ("stale",)
+                tags.append("stale")
             elif status.get("error_count"):
-                tags = ("error",)
+                tags.append("error")
             self.tree.insert(
                 "",
                 "end",
                 values=record.cells(),
                 iid=str(index),
-                tags=tags,
+                tags=tuple(tags),
             )
         if selected_key is not None:
             for index, record in enumerate(filtered):
@@ -818,7 +1477,53 @@ class DesktopApp:
         balance = state.autodl_balance
         low = isinstance(balance, dict) and balance.get("low")
         self.account_label.configure(
-            foreground="#c0392b" if low else self._account_fg
+            fg=self.RED if low else self.MUTED
+        )
+        self._render_health(state)
+        self._show_detail()
+
+    def _render_health(self, state) -> None:
+        rows = desktop_health_rows(state)
+        for item in self.health_tree.get_children():
+            self.health_tree.delete(item)
+        abnormal = 0
+        for index, row in enumerate(rows):
+            tag = ()
+            if row[2] == "过期":
+                tag = ("stale",)
+                abnormal += 1
+            elif row[2] == "错误":
+                tag = ("error",)
+                abnormal += 1
+            elif row[2] == "未知":
+                abnormal += 1
+            self.health_tree.insert(
+                "",
+                "end",
+                values=row,
+                iid=str(index),
+                tags=tag,
+            )
+        snapshot = state.snapshot
+        if snapshot is None:
+            self.health_summary.set("尚未成功刷新")
+        else:
+            self.health_summary.set(
+                f"target {snapshot.targets_ok}/"
+                f"{snapshot.targets_total} 正常"
+                f" · {abnormal} 个异常"
+                f" · {len(snapshot.errors)} 条查询错误"
+            )
+        self.health_hint.set(
+            f"检查时间 {format_cst(getattr(snapshot, 'checked_at', None))}"
+            if snapshot is not None else (state.last_error or "")
+        )
+        self.notebook.tab(
+            self.health_page,
+            text=(
+                f"健康状态 ({abnormal})"
+                if abnormal else "健康状态"
+            ),
         )
 
         lines = desktop_health_lines(state)
@@ -829,27 +1534,61 @@ class DesktopApp:
             "1.0", "\n".join(lines) if lines else "全部正常"
         )
         self.errors.configure(state="disabled")
-        self._show_detail()
 
     def _show_detail(self, event=None) -> None:
         record = self._selected_record()
-        lines = []
-        if record is not None:
-            lines = desktop_detail_lines(
-                offer=record.offer,
-                target=record.target,
-                row=record.row,
-            )
+        if record is None:
+            self._hide_drawer()
+            return
+        key = self._record_key(record)
+        lines = desktop_detail_lines(
+            offer=record.offer,
+            target=record.target,
+            row=record.row,
+        )
+        self.drawer_title.set("机器详情")
         self.detail.configure(state="normal")
         self.detail.delete("1.0", "end")
-        self.detail.insert("1.0", "\n".join(lines))
-        if record is not None and record.offer.url and lines:
-            line = len(lines)
-            self.detail.tag_add(
-                "link", f"{line}.0", f"{line}.end"
-            )
+        for index, line in enumerate(lines):
+            if index == 0:
+                self.detail.insert("end", line + "\n", "title")
+                continue
+            if line.startswith("──"):
+                self.detail.insert(
+                    "end", line + "\n", "section"
+                )
+                continue
+            if line.startswith("链接: "):
+                self.detail.insert("end", "链接: ")
+                prefix_end = self.detail.index("end-1c")
+                self.detail.insert("end", line[4:] + "\n", "link")
+                self.detail.tag_add(
+                    "link", prefix_end, "end-1c"
+                )
+                continue
+            if ": " in line:
+                label, _, value = line.partition(": ")
+                self.detail.insert("end", label + ": ", "label")
+                self.detail.insert("end", value + "\n")
+            else:
+                self.detail.insert("end", line + "\n")
         self.detail.configure(state="disabled")
+        if key != self._last_record_key:
+            self._last_record_key = key
+            self._show_drawer()
         self._update_actions(record)
+
+    def _show_drawer(self) -> None:
+        self.drawer.place(
+            relx=1.0, rely=0.0, anchor="ne",
+            relheight=1.0, width=500,
+        )
+        self.drawer.lift()
+        self.drawer_open = True
+
+    def _hide_drawer(self) -> None:
+        self.drawer.place_forget()
+        self.drawer_open = False
 
     def _update_actions(self, record=None) -> None:
         if record is None:
@@ -868,9 +1607,21 @@ class DesktopApp:
         )
         self.machine_button.configure(state=machine)
 
+    def _activate_record(self) -> None:
+        record = self._selected_record()
+        if record is None:
+            return
+        if machine_query_for(record) is not None:
+            self._open_machines()
+        else:
+            self._open_link()
+
     def _open_link(self) -> None:
         record = self._selected_record()
         if record is None or not record.offer.url:
+            return
+        if machine_query_for(record) is not None:
+            self._open_machines()
             return
         try:
             webbrowser.open(record.offer.url)
@@ -948,10 +1699,11 @@ class DesktopApp:
     def _show_machine_dialog(self, region, gpu_model, offers):
         top = self.tk.Toplevel(self.root)
         top.title(f"AutoDL 机器明细 - {region} {gpu_model}")
-        top.geometry("980x420")
+        top.geometry("1040x480")
+        top.configure(bg=self.BG)
 
         columns = (
-            ("machine", "机器", 150),
+            ("machine", "机器", 160),
             ("free", "空闲", 70),
             ("hour", "按量/时", 80),
             ("day", "包日", 80),
@@ -976,33 +1728,43 @@ class DesktopApp:
             )
         tree.pack(fill="both", expand=True, padx=10, pady=10)
 
-        def open_selected(event=None):
-            selection = tree.selection()
-            if not selection:
-                return
-            try:
-                offer = offers[int(selection[0])]
-            except (ValueError, IndexError):
-                return
-            if offer.url:
-                webbrowser.open(offer.url)
-
-        tree.bind("<Double-1>", open_selected)
-
-        bottom = self.tk.Frame(top, padx=10, pady=(0, 10))
+        bottom = self.tk.Frame(top, bg=self.BG, padx=10, pady=(0, 10))
         bottom.pack(fill="x")
         self.tk.Label(
             bottom,
-            text="双击机器打开租用页",
+            text="双击机器打开具体租用页",
+            bg=self.BG,
+            fg=self.MUTED,
             anchor="w",
         ).pack(side="left")
-        self.tk.Button(
-            bottom, text="打开租用页", command=open_selected
-        ).pack(side="right")
-        self.tk.Button(
-            bottom,
-            text="关闭",
-            command=top.destroy,
+
+        def selected_offer():
+            selection = tree.selection()
+            if not selection:
+                return None
+            try:
+                return offers[int(selection[0])]
+            except (ValueError, IndexError):
+                return None
+
+        def open_selected(event=None):
+            offer = selected_offer()
+            if offer is not None and offer.url:
+                webbrowser.open(offer.url)
+
+        def copy_selected():
+            offer = selected_offer()
+            if offer is None or not offer.url:
+                return
+            top.clipboard_clear()
+            top.clipboard_append(offer.url)
+
+        tree.bind("<Double-1>", open_selected)
+        self._button(
+            bottom, "复制链接", copy_selected
+        ).pack(side="right", padx=(6, 0))
+        self._button(
+            bottom, "打开租用页", open_selected, accent=True
         ).pack(side="right")
 
     def close(self) -> None:
