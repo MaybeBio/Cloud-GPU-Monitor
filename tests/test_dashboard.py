@@ -410,6 +410,21 @@ class FormatTests(unittest.TestCase):
         self.assertEqual(format_free(1, 8), "1/8")
         self.assertEqual(format_free(1, None), "1/?")
 
+    def test_payload_detail_fields_only_when_requested(self):
+        current = DashboardState(
+            snapshot(), None, "a", "b", False
+        )
+        plain = snapshot_payload(current)
+        self.assertNotIn(
+            "detail_fields", plain["offers"][0]
+        )
+        detailed = snapshot_payload(
+            current, include_detail_fields=True
+        )
+        self.assertEqual(
+            detailed["offers"][0]["detail_fields"], []
+        )
+
     def test_payload_without_snapshot(self):
         payload = snapshot_payload(DashboardState(None, "boom", None, None, False))
         self.assertEqual(payload["offers"], [])

@@ -121,8 +121,8 @@ class WebServerTests(unittest.TestCase):
             "AutoDL 余额", "balance-banner", "归一化",
             "detail-backdrop", "localTime", "autodl-machines-button",
             "包日", "包周", "包月", "数据盘", "可扩容", "≤ ",
-            "整机月价", "整机 GPU", "网卡", "渠道",
-            "machine-plans", "machine-specs", "按量/时", "会员",
+            "detail_fields", "machine-plans", "machine-specs",
+            "按量/时", "会员",
         ):
             self.assertIn(element, text)
 

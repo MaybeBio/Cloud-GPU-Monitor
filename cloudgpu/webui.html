@@ -381,7 +381,7 @@ function rowKey(o) {
 }
 function gb(value) {
   const number = Number(value) / 1024 ** 3;
-  return Number.isFinite(number) ? number.toFixed(0) + "G" : "-";
+  return Number.isFinite(number) ? number.toFixed(0) + " GB" : "-";
 }
 function targetBad(o) {
   const status = o.target_status;
@@ -472,12 +472,13 @@ function detailHtml(o) {
   const pairs = [
     ["Target", o.target],
     ["平台", o.platform],
-    ["类型", o.service_kind || "-"],
+    ["类型", ({machine: "单机", region: "地区汇总", cloud: "云实例", container: "容器", bms: "裸金属"})[o.service_kind] || o.service_kind || "-"],
     ["型号", o.gpu_model],
     ["地区", o.region || "-"],
     ["空闲/总量", freeText(o)],
-    ["显存", o.gpu_memory_gb == null ? "-" : o.gpu_memory_gb + "G"],
-    ["机器/规格", o.machine_id || "-"]
+    ["显存", o.gpu_memory_gb == null ? "-" : o.gpu_memory_gb + " GB"],
+    ["机器/规格", o.machine_id || "-"],
+    ["计费方式", ({payg: "按量", monthly: "包月", daily: "包日", weekly: "包周"})[o.charge_type] || o.charge_type || "-"]
   ];
   const health = o.target_status;
   if (health) {
@@ -485,66 +486,31 @@ function detailHtml(o) {
     pairs.push(["错误次数", health.error_count == null ? 0 : health.error_count]);
     pairs.push(["最近错误", health.last_error || "-"]);
   }
-  if (extra.machine_alias) pairs.push(["机器别名", extra.machine_alias]);
-  if (extra.rent_deadline) pairs.push(["可租至", localTime(extra.rent_deadline)]);
-  if (extra.cpu_name) pairs.push(["CPU", extra.cpu_name]);
-  if (extra.cpu_per_gpu != null) pairs.push(["每卡 CPU", extra.cpu_per_gpu + " 核"]);
-  if (extra.cpu_core_num != null) pairs.push(["CPU 核数", extra.cpu_core_num + " 核"]);
-  if (extra.cpu_cores != null) pairs.push(["CPU 核数", extra.cpu_cores + " 核"]);
-  if (extra.mem_per_gpu != null) pairs.push(["每卡内存", gb(extra.mem_per_gpu)]);
-  if (extra.ram_per_gpu_gb != null) pairs.push(["每卡内存", extra.ram_per_gpu_gb + "G"]);
-  if (extra.memory_gb != null) pairs.push(["内存", extra.memory_gb + "G"]);
-  if (extra.memory_total_gb != null) pairs.push(["总内存", extra.memory_total_gb + "G"]);
-  if (extra.physical_cpu_num != null) pairs.push(["物理核", extra.physical_cpu_num + " 核"]);
-  if (extra.os_name) pairs.push(["系统", extra.os_name]);
-  if (extra.net_upload_mbps != null || extra.net_download_mbps != null) {
-    pairs.push(["网络", `上行 ${extra.net_upload_mbps ?? "-"} Mbps / 下行 ${extra.net_download_mbps ?? "-"} Mbps`]);
+  (o.detail_fields || []).forEach(([label, value]) => {
+    pairs.push([label, value]);
+  });
+  let description = o.description;
+  if (
+    extra.description &&
+    extra.description !== description &&
+    extra.description !== o.machine_id &&
+    extra.description !== extra.cpu_name &&
+    extra.description !== extra.machine_alias
+  ) {
+    description = extra.description;
   }
-  if (extra.min_cuda_version) pairs.push(["最低 CUDA", extra.min_cuda_version]);
-  if (extra.max_instance_disk_size != null) pairs.push(["数据盘", gb(extra.max_instance_disk_size)]);
-  if (extra.max_data_disk_expand_size != null) pairs.push(["可扩容", gb(extra.max_data_disk_expand_size)]);
-  if (extra.disk_gb != null) pairs.push(["磁盘", extra.disk_gb + "G"]);
-  if (extra.price_per_month != null) pairs.push(["整机月价", price(extra.price_per_month)]);
-  if (extra.gpu_num != null) pairs.push(["整机 GPU", extra.gpu_num + " 张"]);
-  if (extra.disk) pairs.push(["磁盘", extra.disk]);
-  if (extra.nic) pairs.push(["网卡", extra.nic]);
-  if (extra.channel) pairs.push(["渠道", extra.channel]);
-  if (extra.label_name) pairs.push(["规格", extra.label_name]);
-  if (extra.driver_version || extra.driver) pairs.push(["驱动", extra.driver_version || extra.driver]);
-  if (extra.highest_cuda_version || extra.max_cuda) pairs.push(["CUDA", "≤ " + (extra.highest_cuda_version || extra.max_cuda)]);
-  if (extra.gpu_toolkit_version) pairs.push(["CUDA", extra.gpu_toolkit_version]);
-  if (extra.floating_point_hash_rate) pairs.push(["算力", extra.floating_point_hash_rate]);
-  if (extra.gpu_used != null) pairs.push(["已用卡", extra.gpu_used]);
-  if (extra.gpu_order_num != null) pairs.push(["已订卡", extra.gpu_order_num]);
-  if (extra.binding_instance_num != null) pairs.push(["绑定实例", extra.binding_instance_num]);
-  if (extra.max_instance_num != null) pairs.push(["实例上限", extra.max_instance_num]);
-  if (extra.on_line != null) {
-    const online = {1: "在线", 2: "在线", 0: "离线"}[extra.on_line] || `状态 ${extra.on_line}`;
-    pairs.push(["在线状态", online]);
+  if (
+    description &&
+    description !== o.machine_id &&
+    description !== extra.cpu_name &&
+    description !== extra.machine_alias
+  ) {
+    pairs.push(["描述", description]);
   }
-  if (extra.machine_source) pairs.push(["机器来源", extra.machine_source]);
-  if (extra.created_at) pairs.push(["创建时间", localTime(extra.created_at)]);
-  if (extra.update_at && !String(extra.update_at).startsWith("0001-")) {
-    pairs.push(["更新时间", localTime(extra.update_at)]);
-  }
-  const base = extra.machine_base_info || {};
-  if (base.docker_version) pairs.push(["Docker", base.docker_version]);
-  if (base.kernel_version) pairs.push(["内核", base.kernel_version]);
-  if (base.machine_feature) pairs.push(["机器特性", base.machine_feature]);
-  if (base.container_mem_cache_optimized != null) pairs.push(["缓存优化", base.container_mem_cache_optimized ? "是" : "否"]);
-  const expand = extra.disk_expand_price;
-  if (expand && typeof expand === "object") {
-    const parts = [
-      ["日", expand.daily_price], ["周", expand.weekly_price],
-      ["月", expand.monthly_price]
-    ].filter(([, v]) => v != null)
-     .map(([k, v]) => `${k} ¥${Number(v).toFixed(2)}`);
-    if (parts.length) pairs.push(["扩容存储", parts.join(" / ")]);
-  }
-  if (o.description && o.description !== extra.machine_alias) {
-    pairs.push(["说明", o.description]);
-  }
-  const plans = (extra.price_plans || []).map(p => {
+  const planOrder = {hour: 0, day: 1, week: 2, month: 3, year: 4};
+  const plans = [...(extra.price_plans || [])]
+    .sort((a, b) => (planOrder[a.unit] ?? 99) - (planOrder[b.unit] ?? 99))
+    .map(p => {
     const unit = {hour: "按量/时", day: "包日", week: "包周", month: "包月", year: "包年"}[p.unit] || p.unit;
     let extraText = "";
     if (p.original != null && Math.abs(p.original - p.price) > 0.005) extraText += ` 原价 ¥${Number(p.original).toFixed(2)}`;
@@ -852,7 +818,7 @@ function render(data) {
         <td class="num price">${esc(price(planPrice(o, "day")))}</td>
         <td class="num price">${esc(price(planPrice(o, "week")))}</td>
         <td class="num price">${esc(price(planPrice(o, "month")))}</td>
-        <td class="num">${o.gpu_memory_gb == null ? "-" : esc(o.gpu_memory_gb) + "G"}</td>
+        <td class="num">${o.gpu_memory_gb == null ? "-" : esc(o.gpu_memory_gb) + " GB"}</td>
         <td>${esc(o.machine_id || o.service_kind || "-")}</td>
       </tr>`).join("");
   }

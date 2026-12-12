@@ -7,6 +7,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 from cloudgpu.dashboard import DashboardService, snapshot_payload
+from cloudgpu.fields import extra_fields
 from cloudgpu.errors import (
     AdapterError,
     AuthFailedError,
@@ -29,6 +30,7 @@ def create_web_server(service, *, host="127.0.0.1", port=8787):
                 payload = snapshot_payload(
                     service.state(),
                     include_account=include_account,
+                    include_detail_fields=True,
                 )
                 body = json.dumps(
                     payload, ensure_ascii=False
@@ -120,6 +122,7 @@ def _offer_payload(offer) -> dict:
     extra = dict(data.get("extra") or {})
     extra.pop("raw", None)
     data["extra"] = extra
+    data["detail_fields"] = extra_fields(offer)
     return data
 
 

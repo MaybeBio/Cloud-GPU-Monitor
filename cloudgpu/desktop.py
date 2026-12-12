@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Optional
 
 from cloudgpu.config import ConfigError, load_config
+from cloudgpu.fields import extra_fields
 from cloudgpu.dashboard import (
     DashboardService,
     format_free,
@@ -45,52 +46,26 @@ _PLAN_LABELS = {
     "month": "包月",
     "year": "包年",
 }
+_KIND_LABELS = {
+    "machine": "单机",
+    "region": "地区汇总",
+    "cloud": "云实例",
+    "container": "容器",
+    "bms": "裸金属",
+}
+_CHARGE_LABELS = {
+    "payg": "按量",
+    "monthly": "包月",
+    "daily": "包日",
+    "weekly": "包周",
+}
+_PLAN_ORDER = {
+    "hour": 0, "day": 1, "week": 2, "month": 3, "year": 4,
+}
 _SORT_KEYS = {
     "target", "platform", "gpu", "family", "region", "free",
     "hour", "day", "week", "month", "state", "vram",
 }
-_EXTRA_LABELS = {
-    "machine_alias": "机器别名",
-    "machine_name": "机器名",
-    "description": "机器描述",
-    "gpu_used": "已用 GPU",
-    "gpu_order_num": "已订卡数",
-    "binding_instance_num": "绑定实例数",
-    "max_instance_num": "实例上限",
-    "health_status": "健康状态",
-    "heart_status": "心跳状态",
-    "machine_source": "机器来源",
-    "created_at": "上架时间",
-    "update_at": "更新时间",
-    "enable_container_pro": "容器 Pro",
-    "machine_tags": "机器标签",
-    "rent_deadline": "可租至",
-    "disk_expand_price": "扩容价格",
-    "max_instance_disk_size": "数据盘",
-    "max_data_disk_expand_size": "可扩容空间",
-    "disk_type": "磁盘类型",
-    "driver_version": "驱动版本",
-    "floating_point_hash_rate": "算力",
-    "cpu_name": "CPU 型号",
-    "cpu_per_gpu": "每卡 CPU 核",
-    "mem_per_gpu": "每卡内存",
-    "highest_cuda_version": "最高 CUDA",
-    "price_per_month": "整机月价",
-    "gpu_num": "整机 GPU",
-    "memory_gb": "内存",
-    "disk": "磁盘",
-    "nic": "网卡",
-    "channel": "渠道",
-    "os_name": "操作系统",
-    "min_cuda_version": "最低 CUDA",
-    "net_upload_mbps": "上行带宽",
-    "net_download_mbps": "下行带宽",
-    "cpu_cores": "CPU 核数",
-    "physical_cpu_num": "物理 CPU 核",
-}
-_SKIP_EXTRA = {"raw", "machine_sku_info", "price_plans"}
-
-
 @dataclass(frozen=True)
 class DesktopRecord:
     """一行桌面表格数据，保留原始 offer 供详情和机器下钻使用。"""
@@ -122,7 +97,7 @@ class DesktopRecord:
             format_price(_plan_price(extra, "month")),
             self.status_text(),
             (
-                f"{self.offer.gpu_memory_gb}G"
+                f"{self.offer.gpu_memory_gb} GB"
                 if self.offer.gpu_memory_gb is not None
                 else "-"
             ),
@@ -394,31 +369,6 @@ def sort_desktop_records(records, key, reverse=False) -> list:
     return present + missing
 
 
-def _detail_value(key, value):
-    if isinstance(value, bool):
-        return "是" if value else "否"
-    if isinstance(value, (list, tuple)):
-        if key == "machine_tags":
-            return "、".join(str(item) for item in value)
-        return json.dumps(value, ensure_ascii=False)
-    if isinstance(value, dict):
-        return json.dumps(value, ensure_ascii=False)
-    if key in ("rent_deadline", "deadline", "created_at", "update_at"):
-        return format_cst(value)
-    if key in ("memory_gb", "mem_per_gpu"):
-        return f"{value}G"
-    if key in (
-        "max_instance_disk_size",
-        "max_data_disk_expand_size",
-    ):
-        return f"{value}G"
-    if key == "gpu_num":
-        return f"{value} 张"
-    if key.startswith("price"):
-        return format_price(value)
-    return str(value)
-
-
 def desktop_detail_lines(item=None, row=None, *, offer=None, target=None):
     if offer is None:
         offer = item.offer
@@ -432,24 +382,61 @@ def desktop_detail_lines(item=None, row=None, *, offer=None, target=None):
         "── 基本信息 ──",
         f"Target: {target}",
         f"平台: {offer.platform}",
-        f"类型: {offer.service_kind or '-'}",
+        f"类型: {_KIND_LABELS.get(offer.service_kind, offer.service_kind or '-')}",
         f"型号: {offer.gpu_model}",
-        f"显示名称: {offer.display_name or '-'}",
-        f"描述: {offer.description or '-'}",
-        f"地区: {offer.region or '-'}",
-        f"显存: {_detail_value('gpu_memory_gb', offer.gpu_memory_gb) if offer.gpu_memory_gb is not None else '-'}",
-        f"空闲/总量: {format_free(offer.free, offer.total)}",
-        f"机器 ID: {offer.machine_id or '-'}",
-        f"计费方式: {offer.charge_type or '-'}",
-        f"按量/时: {format_price(offer.price_per_hour)}",
-        f"检查时间: {format_cst(offer.checked_at)}",
-        "",
-        "── 价格方案 ──",
     ]
+    if (
+        offer.display_name
+        and offer.display_name != offer.gpu_model
+    ):
+        lines.append(f"显示名称: {offer.display_name}")
+    description = offer.description
+    raw_description = extra.get("description")
+    if (
+        raw_description
+        and raw_description != description
+        and raw_description not in (
+            offer.machine_id,
+            extra.get("cpu_name"),
+            extra.get("machine_alias"),
+        )
+    ):
+        description = raw_description
+    if (
+        description
+        and description not in (
+            offer.machine_id,
+            extra.get("cpu_name"),
+            extra.get("machine_alias"),
+        )
+    ):
+        lines.append(f"描述: {description}")
+    lines.extend(
+        [
+            f"地区: {offer.region or '-'}",
+            (
+                f"显存: {offer.gpu_memory_gb} GB"
+                if offer.gpu_memory_gb is not None
+                else "显存: -"
+            ),
+            f"空闲/总量: {format_free(offer.free, offer.total)}",
+            f"机器 ID: {offer.machine_id or '-'}",
+            f"计费方式: {_CHARGE_LABELS.get(offer.charge_type, offer.charge_type or '-')}",
+            f"按量/时: {format_price(offer.price_per_hour)}",
+            f"检查时间: {format_cst(offer.checked_at)}",
+            "",
+            "── 价格方案 ──",
+        ]
+    )
     plans = [
         plan for plan in (extra.get("price_plans") or ())
         if isinstance(plan, dict)
     ]
+    plans.sort(
+        key=lambda plan: _PLAN_ORDER.get(
+            plan.get("unit"), 99
+        )
+    )
     if plans:
         for plan in plans:
             unit = _PLAN_LABELS.get(
@@ -472,23 +459,10 @@ def desktop_detail_lines(item=None, row=None, *, offer=None, target=None):
         lines.append("暂无价格方案")
 
     lines.extend(["", "── 机器规格与平台字段 ──"])
-    found = False
-    for key, value in extra.items():
-        if key in _SKIP_EXTRA or value is None or value == "":
-            continue
-        lowered = str(key).lower()
-        if any(
-            word in lowered
-            for word in (
-                "token", "secret", "password",
-                "cookie", "authorization",
-            )
-        ):
-            continue
-        label = _EXTRA_LABELS.get(key, key)
-        lines.append(f"{label}: {_detail_value(key, value)}")
-        found = True
-    if not found:
+    fields = extra_fields(offer)
+    for label, value in fields:
+        lines.append(f"{label}: {value}")
+    if not fields:
         lines.append("暂无更多机器字段")
 
     lines.extend(
@@ -529,7 +503,7 @@ def desktop_machine_rows(offers) -> list:
                 format_price(_plan_price(extra, "week")),
                 format_price(_plan_price(extra, "month")),
                 (
-                    f"{offer.gpu_memory_gb}G"
+                    f"{offer.gpu_memory_gb} GB"
                     if offer.gpu_memory_gb is not None
                     else "-"
                 ),
@@ -2109,6 +2083,12 @@ class DesktopApp:
             top.clipboard_clear()
             top.clipboard_append(offer.url)
 
+        selected_record = self._selected_record()
+        status_row = (
+            selected_record.row
+            if selected_record is not None else None
+        )
+
         def show_machine_detail(event=None):
             offer = selected_offer()
             if offer is None:
@@ -2117,7 +2097,8 @@ class DesktopApp:
             self._fill_detail(
                 detail,
                 desktop_detail_lines(
-                    offer=offer, target=region
+                    offer=offer, target=region,
+                    row=status_row,
                 ),
             )
 

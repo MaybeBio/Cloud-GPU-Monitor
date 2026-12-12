@@ -6,6 +6,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 
 from cloudgpu.errors import safe_error_text
+from cloudgpu.fields import extra_fields
 from cloudgpu.snapshot import collect_snapshot
 
 
@@ -455,7 +456,10 @@ def snapshot_rows(snapshot) -> list:
 
 
 def snapshot_payload(
-    state: DashboardState, *, include_account: bool = True
+    state: DashboardState,
+    *,
+    include_account: bool = True,
+    include_detail_fields: bool = False,
 ) -> dict:
     snapshot = state.snapshot
     if snapshot is None:
@@ -473,6 +477,10 @@ def snapshot_payload(
                 "target": item.target,
                 "target_status": _status_dict(
                     statuses.get(item.target)
+                ),
+                **(
+                    {"detail_fields": extra_fields(item.offer)}
+                    if include_detail_fields else {}
                 ),
             }
             for item in snapshot.items

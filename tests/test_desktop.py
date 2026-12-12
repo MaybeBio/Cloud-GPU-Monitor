@@ -77,7 +77,7 @@ class DesktopRowsTests(unittest.TestCase):
                 "-",
                 "-",
                 "正常",
-                "24G",
+                "24 GB",
             ),
         )
 
@@ -259,7 +259,7 @@ class DesktopRecordsTests(unittest.TestCase):
                 "¥380.00",
                 "¥1200.00",
                 "正常",
-                "24G",
+                "24 GB",
             ),
         )
 
@@ -500,7 +500,7 @@ class DesktopMachineTests(unittest.TestCase):
                 "¥50.00",
                 "¥300.00",
                 "¥900.00",
-                "24G",
+                "24 GB",
             ),
         )
 
