@@ -28,6 +28,7 @@ _COLUMNS = (
     ("target", "Target", 130),
     ("platform", "平台", 80),
     ("gpu", "型号", 190),
+    ("family", "归一化", 150),
     ("region", "地区", 90),
     ("free", "空闲", 60),
     ("hour", "按量/时", 75),
@@ -45,7 +46,7 @@ _PLAN_LABELS = {
     "year": "包年",
 }
 _SORT_KEYS = {
-    "target", "platform", "gpu", "region", "free",
+    "target", "platform", "gpu", "family", "region", "free",
     "hour", "day", "week", "month", "state", "vram",
 }
 _EXTRA_LABELS = {
@@ -112,6 +113,7 @@ class DesktopRecord:
             self.target,
             self.offer.platform,
             self.offer.gpu_model,
+            model_family(self.offer),
             self.offer.region or "-",
             format_free(self.offer.free, self.offer.total),
             format_price(self.offer.price_per_hour),
@@ -125,6 +127,37 @@ class DesktopRecord:
                 else "-"
             ),
         )
+
+
+_FAMILY_PATTERNS = (
+    (re.compile(r"4090\s*D|4090D", re.I), "RTX 4090D"),
+    (re.compile(r"4090", re.I), "RTX 4090"),
+    (re.compile(r"5090\s*D|5090D", re.I), "RTX 5090D"),
+    (re.compile(r"5090", re.I), "RTX 5090"),
+    (re.compile(r"3090\s*TI|3090TI", re.I), "RTX 3090Ti"),
+    (re.compile(r"3090", re.I), "RTX 3090"),
+    (re.compile(r"4080\s*S|4080S|4080\s*SUPER", re.I), "RTX 4080S"),
+    (re.compile(r"A6000", re.I), "RTX A6000"),
+    (re.compile(r"A5000", re.I), "RTX A5000"),
+    (re.compile(r"A4000", re.I), "RTX A4000"),
+    (re.compile(r"A100", re.I), "A100"),
+    (re.compile(r"A800", re.I), "A800"),
+    (re.compile(r"A40", re.I), "A40"),
+)
+
+
+def model_family(offer) -> str:
+    raw = (offer.gpu_model or offer.display_name or "").upper()
+    model = None
+    for pattern, name in _FAMILY_PATTERNS:
+        if pattern.search(raw):
+            model = name
+            break
+    if model is None:
+        return (offer.gpu_model or "未知").strip()
+    if offer.gpu_memory_gb is None:
+        return model
+    return f"{model} {offer.gpu_memory_gb}G"
 
 
 def _plan_price(extra, unit):
@@ -291,10 +324,12 @@ def filter_desktop_records(
             if offer.platform != platform:
                 continue
         if model_set:
-            if offer.gpu_model not in model_set:
+            if model_family(offer) not in model_set:
                 continue
         elif model and model != _ALL:
-            if offer.gpu_model != model:
+            if model not in (
+                offer.gpu_model, model_family(offer)
+            ):
                 continue
         if text:
             haystack = " ".join(
@@ -326,6 +361,8 @@ def _sort_value(record, key):
         return offer.platform.lower()
     if key == "gpu":
         return offer.gpu_model.lower()
+    if key == "family":
+        return model_family(offer).lower()
     if key == "region":
         return (offer.region or "").lower()
     if key == "free":
@@ -1494,24 +1531,7 @@ class DesktopApp:
         self.detail.configure(yscrollcommand=scroll.set)
         self.detail.pack(side="left", fill="both", expand=True)
         scroll.pack(side="right", fill="y")
-        self.detail.tag_configure(
-            "title", font=(self.font, 14, "bold"),
-            foreground=self.TEXT, spacing3=4,
-        )
-        self.detail.tag_configure(
-            "section", font=(self.font, 10, "bold"),
-            foreground=self.ACCENT, spacing1=8, spacing3=3,
-        )
-        self.detail.tag_configure(
-            "label", foreground=self.MUTED
-        )
-        self.detail.tag_configure(
-            "link", foreground=self.ACCENT, underline=True
-        )
-        self.detail.tag_bind(
-            "link", "<Button-1>", lambda event: self._open_link()
-        )
-
+        self._configure_detail_tags(self.detail, self._open_link)
 
     def refresh(self) -> None:
         if (
@@ -1551,11 +1571,7 @@ class DesktopApp:
             {record.offer.platform for record in records}
         )
         models = sorted(
-            {
-                record.offer.gpu_model
-                for record in records
-                if record.offer.gpu_model
-            }
+            {model_family(record.offer) for record in records}
         )
         self.platform_select.set_options(platforms)
         self.model_select.set_options(models)
@@ -1766,6 +1782,49 @@ class DesktopApp:
         self._force_open = True
         self.root.after_idle(self._show_detail)
 
+    def _configure_detail_tags(self, widget, link_command=None) -> None:
+        widget.tag_configure(
+            "title", font=(self.font, 14, "bold"),
+            foreground=self.TEXT, spacing3=4,
+        )
+        widget.tag_configure(
+            "section", font=(self.font, 10, "bold"),
+            foreground=self.ACCENT, spacing1=8, spacing3=3,
+        )
+        widget.tag_configure("label", foreground=self.MUTED)
+        widget.tag_configure(
+            "link", foreground=self.ACCENT, underline=True
+        )
+        if link_command is not None:
+            widget.tag_bind(
+                "link", "<Button-1>",
+                lambda event: link_command(),
+            )
+
+    def _fill_detail(self, widget, lines) -> None:
+        widget.configure(state="normal")
+        widget.delete("1.0", "end")
+        for index, line in enumerate(lines):
+            if index == 0:
+                widget.insert("end", line + "\n", "title")
+                continue
+            if line.startswith("──"):
+                widget.insert("end", line + "\n", "section")
+                continue
+            if line.startswith("链接: "):
+                widget.insert("end", "链接: ")
+                prefix_end = widget.index("end-1c")
+                widget.insert("end", line[4:] + "\n", "link")
+                widget.tag_add("link", prefix_end, "end-1c")
+                continue
+            if ": " in line:
+                label, _, value = line.partition(": ")
+                widget.insert("end", label + ": ", "label")
+                widget.insert("end", value + "\n")
+            else:
+                widget.insert("end", line + "\n")
+        widget.configure(state="disabled")
+
     def _show_detail(self, event=None) -> None:
         record = self._selected_record()
         if record is None:
@@ -1789,32 +1848,7 @@ class DesktopApp:
         yview = self.detail.yview() if same else (0.0, 1.0)
         self._detail_lines = lines
         self.drawer_title.set("机器详情")
-        self.detail.configure(state="normal")
-        self.detail.delete("1.0", "end")
-        for index, line in enumerate(lines):
-            if index == 0:
-                self.detail.insert("end", line + "\n", "title")
-                continue
-            if line.startswith("──"):
-                self.detail.insert(
-                    "end", line + "\n", "section"
-                )
-                continue
-            if line.startswith("链接: "):
-                self.detail.insert("end", "链接: ")
-                prefix_end = self.detail.index("end-1c")
-                self.detail.insert("end", line[4:] + "\n", "link")
-                self.detail.tag_add(
-                    "link", prefix_end, "end-1c"
-                )
-                continue
-            if ": " in line:
-                label, _, value = line.partition(": ")
-                self.detail.insert("end", label + ": ", "label")
-                self.detail.insert("end", value + "\n")
-            else:
-                self.detail.insert("end", line + "\n")
-        self.detail.configure(state="disabled")
+        self._fill_detail(self.detail, lines)
         if same and (yview[0] > 0 or yview[1] < 1):
             self.detail.yview_moveto(yview[0])
         if self._force_open:
@@ -1947,20 +1981,39 @@ class DesktopApp:
     def _show_machine_dialog(self, region, gpu_model, offers):
         top = self.tk.Toplevel(self.root)
         top.title(f"AutoDL 机器明细 - {region} {gpu_model}")
-        top.geometry("1040x480")
+        top.geometry("1180x560")
         top.configure(bg=self.BG)
 
+        paned = self.ttk.PanedWindow(
+            top, orient="horizontal"
+        )
+        paned.pack(
+            fill="both", expand=True, padx=10, pady=(10, 0)
+        )
+        left = self.tk.Frame(
+            paned, bg=self.PANEL,
+            highlightthickness=1,
+            highlightbackground=self.LINE,
+        )
+        right = self.tk.Frame(
+            paned, bg=self.PANEL,
+            highlightthickness=1,
+            highlightbackground=self.LINE,
+        )
+        paned.add(left, weight=3)
+        paned.add(right, weight=2)
+
         columns = (
-            ("machine", "机器", 160),
-            ("free", "空闲", 70),
-            ("hour", "按量/时", 80),
-            ("day", "包日", 80),
-            ("week", "包周", 80),
-            ("month", "包月", 90),
-            ("vram", "显存", 60),
+            ("machine", "机器", 150),
+            ("free", "空闲", 60),
+            ("hour", "按量/时", 75),
+            ("day", "包日", 75),
+            ("week", "包周", 75),
+            ("month", "包月", 85),
+            ("vram", "显存", 55),
         )
         tree = self.ttk.Treeview(
-            top,
+            left,
             columns=tuple(key for key, _, _ in columns),
             show="headings",
             selectmode="browse",
@@ -1974,13 +2027,62 @@ class DesktopApp:
             tree.insert(
                 "", "end", values=row, iid=str(index)
             )
-        tree.pack(fill="both", expand=True, padx=10, pady=10)
+        tree.grid(row=0, column=0, sticky="nsew")
+        yscroll = self.ttk.Scrollbar(
+            left, orient="vertical", command=tree.yview
+        )
+        yscroll.grid(row=0, column=1, sticky="ns")
+        xscroll = self.ttk.Scrollbar(
+            left, orient="horizontal", command=tree.xview
+        )
+        xscroll.grid(row=1, column=0, sticky="ew")
+        left.grid_rowconfigure(0, weight=1)
+        left.grid_columnconfigure(0, weight=1)
+        tree.configure(
+            yscrollcommand=yscroll.set,
+            xscrollcommand=xscroll.set,
+        )
+
+        head = self.tk.Frame(
+            right, bg=self.PANEL, padx=12, pady=8
+        )
+        head.pack(fill="x")
+        self.tk.Label(
+            head,
+            text="机器属性",
+            bg=self.PANEL,
+            fg=self.TEXT,
+            font=(self.font, 12, "bold"),
+            anchor="w",
+        ).pack(side="left")
+        body = self.tk.Frame(right, bg=self.PANEL)
+        body.pack(fill="both", expand=True, padx=10, pady=(0, 8))
+        detail = self.tk.Text(
+            body,
+            wrap="word",
+            state="disabled",
+            bg=self.PANEL,
+            fg=self.TEXT,
+            relief="flat",
+            bd=0,
+            padx=4,
+            pady=4,
+            font=(self.font, 10),
+            spacing1=1,
+            spacing3=2,
+        )
+        dscroll = self.ttk.Scrollbar(
+            body, orient="vertical", command=detail.yview
+        )
+        detail.configure(yscrollcommand=dscroll.set)
+        detail.pack(side="left", fill="both", expand=True)
+        dscroll.pack(side="right", fill="y")
 
         bottom = self.tk.Frame(top, bg=self.BG, padx=10, pady=0)
         bottom.pack(fill="x", pady=(0, 10))
         self.tk.Label(
             bottom,
-            text="双击机器打开具体租用页",
+            text="选中机器查看完整属性，双击打开具体租用页",
             bg=self.BG,
             fg=self.MUTED,
             anchor="w",
@@ -2007,7 +2109,31 @@ class DesktopApp:
             top.clipboard_clear()
             top.clipboard_append(offer.url)
 
+        def show_machine_detail(event=None):
+            offer = selected_offer()
+            if offer is None:
+                self._fill_detail(detail, [])
+                return
+            self._fill_detail(
+                detail,
+                desktop_detail_lines(
+                    offer=offer, target=region
+                ),
+            )
+
+        self._configure_detail_tags(detail, open_selected)
+        tree.bind(
+            "<<TreeviewSelect>>", show_machine_detail
+        )
         tree.bind("<Double-1>", open_selected)
+        if offers:
+            tree.selection_set("0")
+            tree.focus("0")
+            show_machine_detail()
+
+        self._button(
+            bottom, "关闭", top.destroy
+        ).pack(side="right", padx=(6, 0))
         self._button(
             bottom, "复制链接", copy_selected
         ).pack(side="right", padx=(6, 0))

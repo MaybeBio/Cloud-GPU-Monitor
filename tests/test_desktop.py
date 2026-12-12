@@ -23,6 +23,7 @@ from cloudgpu.desktop import (
     filter_desktop_records,
     load_desktop_prefs,
     machine_query_for,
+    model_family,
     save_desktop_prefs,
     sort_desktop_records,
     main as desktop_main,
@@ -68,6 +69,7 @@ class DesktopRowsTests(unittest.TestCase):
                 "a",
                 "autodl",
                 "RTX 4090",
+                "RTX 4090 24G",
                 "西北B区",
                 "1/8",
                 "¥2.50",
@@ -84,7 +86,7 @@ class DesktopRowsTests(unittest.TestCase):
 
     def test_price_none(self):
         rows = desktop_rows(state(price=None))
-        self.assertEqual(rows[0][5], "-")
+        self.assertEqual(rows[0][6], "-")
 
     def test_bms_month_price_and_detail(self):
         from dataclasses import replace
@@ -114,8 +116,8 @@ class DesktopRowsTests(unittest.TestCase):
             (SnapshotItem("a", offer),), (), "t", 1, 1
         )
         rows = desktop_rows(DashboardState(snap, None, "a", "b", False))
-        self.assertEqual(rows[0][5], "-")
-        self.assertEqual(rows[0][8], "¥3999.00")
+        self.assertEqual(rows[0][6], "-")
+        self.assertEqual(rows[0][9], "¥3999.00")
         text = "\n".join(
             desktop_detail_lines(
                 snap.items[0], snapshot_rows(snap)[0]
@@ -249,6 +251,7 @@ class DesktopRecordsTests(unittest.TestCase):
                 "a",
                 "autodl",
                 "RTX 4090",
+                "RTX 4090 24G",
                 "西北B区",
                 "2/8",
                 "¥3.00",
@@ -298,7 +301,7 @@ class DesktopRecordsTests(unittest.TestCase):
         selected = filter_desktop_records(
             records,
             platforms={"autodl", "gpushare"},
-            models={"RTX 4090", "NVIDIA RTX 4090"},
+            models={"RTX 4090 24G"},
         )
         self.assertEqual(
             [r.offer.machine_id for r in selected],
@@ -316,6 +319,45 @@ class DesktopRecordsTests(unittest.TestCase):
         self.assertEqual(
             [r.offer.machine_id for r in desc],
             ["m1", "m2", None],
+        )
+
+
+class ModelFamilyTests(unittest.TestCase):
+    def test_variants(self):
+        self.assertEqual(
+            model_family(make_offer(
+                gpu_model="NVIDIA GeForce RTX 4090",
+                gpu_memory_gb=24,
+            )),
+            "RTX 4090 24G",
+        )
+        self.assertEqual(
+            model_family(make_offer(
+                gpu_model="RTX 4090D",
+                gpu_memory_gb=24,
+            )),
+            "RTX 4090D 24G",
+        )
+        self.assertEqual(
+            model_family(make_offer(
+                gpu_model="4090-48G",
+                gpu_memory_gb=48,
+            )),
+            "RTX 4090 48G",
+        )
+        self.assertEqual(
+            model_family(make_offer(
+                gpu_model="A100_40",
+                gpu_memory_gb=40,
+            )),
+            "A100 40G",
+        )
+        self.assertEqual(
+            model_family(make_offer(
+                gpu_model="RTX 5090 D",
+                gpu_memory_gb=32,
+            )),
+            "RTX 5090D 32G",
         )
 
 
