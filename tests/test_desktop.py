@@ -177,6 +177,8 @@ class DesktopRowsTests(unittest.TestCase):
 
 def make_offer(**changes):
     base = state().snapshot.items[0].offer
+    if "gpu_model" in changes and "display_name" not in changes:
+        changes["display_name"] = changes["gpu_model"]
     return replace(base, **changes)
 
 
@@ -301,11 +303,24 @@ class DesktopRecordsTests(unittest.TestCase):
         selected = filter_desktop_records(
             records,
             platforms={"autodl", "gpushare"},
-            models={"RTX 4090 24G"},
+            families={"RTX 4090 24G"},
         )
         self.assertEqual(
             [r.offer.machine_id for r in selected],
             ["m1", "m2"],
+        )
+
+    def test_filter_raw_model(self):
+        records = desktop_records(multi_state())
+        self.assertEqual(
+            [
+                r.offer.machine_id
+                for r in filter_desktop_records(
+                    records,
+                    models={"NVIDIA RTX 4090"},
+                )
+            ],
+            ["m2"],
         )
 
     def test_sort_price_none_last_both_ways(self):

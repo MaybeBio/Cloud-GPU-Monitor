@@ -122,7 +122,9 @@ _FAMILY_PATTERNS = (
 
 
 def model_family(offer) -> str:
-    raw = (offer.gpu_model or offer.display_name or "").upper()
+    raw = (
+        f"{offer.gpu_model or ''} {offer.display_name or ''}"
+    ).upper()
     model = None
     for pattern, name in _FAMILY_PATTERNS:
         if pattern.search(raw):
@@ -277,6 +279,7 @@ def filter_desktop_records(
     model=_ALL,
     platforms=(),
     models=(),
+    families=(),
     query="",
     max_price=None,
 ):
@@ -289,6 +292,10 @@ def filter_desktop_records(
         value for value in models
         if value and value != _ALL
     }
+    family_set = {
+        value for value in families
+        if value and value != _ALL
+    }
     result = []
     for record in records:
         offer = record.offer
@@ -299,12 +306,15 @@ def filter_desktop_records(
             if offer.platform != platform:
                 continue
         if model_set:
-            if model_family(offer) not in model_set:
+            if offer.gpu_model not in model_set:
                 continue
         elif model and model != _ALL:
             if model not in (
                 offer.gpu_model, model_family(offer)
             ):
+                continue
+        if family_set:
+            if model_family(offer) not in family_set:
                 continue
         if text:
             haystack = " ".join(
@@ -821,6 +831,7 @@ class _MultiSelect:
         self._line = line
         self._text = text_color
         self._muted = muted
+        self._accent = accent_color
         self._font = font
         self.values = []
         self.selected = set()
@@ -884,6 +895,19 @@ class _MultiSelect:
             font=(self._font, 9, "bold"),
         ).pack(side="left")
 
+        search_var = tk.StringVar()
+        search = tk.Entry(
+            shell,
+            textvariable=search_var,
+            relief="flat",
+            highlightthickness=1,
+            highlightbackground=self._line,
+            highlightcolor=self._accent,
+            bg="#ffffff",
+            fg=self._text,
+        )
+        search.pack(fill="x", padx=8, pady=(0, 6))
+
         body = tk.Frame(
             shell, bg=self._panel, padx=8, pady=0
         )
@@ -915,6 +939,7 @@ class _MultiSelect:
         )
 
         variables = {}
+        rows = []
         if not self.values:
             tk.Label(
                 inner, text="暂无可选项", bg=self._panel,
@@ -923,7 +948,7 @@ class _MultiSelect:
         for value in self.values:
             var = tk.BooleanVar(value=value in self.selected)
             variables[value] = var
-            tk.Checkbutton(
+            check = tk.Checkbutton(
                 inner,
                 text=value,
                 variable=var,
@@ -939,7 +964,19 @@ class _MultiSelect:
                 pady=2,
                 font=(self._font, 9),
                 command=lambda: self._apply(variables),
-            ).pack(fill="x")
+            )
+            check.pack(fill="x")
+            rows.append((value, check))
+
+        def filter_rows(event=None):
+            needle = search_var.get().strip().lower()
+            for value, check in rows:
+                check.pack_forget()
+            for value, check in rows:
+                if not needle or needle in value.lower():
+                    check.pack(fill="x")
+
+        search.bind("<KeyRelease>", filter_rows)
 
         footer = tk.Frame(
             shell, bg=self._panel, padx=8, pady=6
@@ -965,14 +1002,40 @@ class _MultiSelect:
         ).pack(side="right")
         body.pack(fill="both", expand=True)
 
+        def on_wheel(event):
+            if getattr(event, "num", None) == 4:
+                canvas.yview_scroll(-1, "units")
+            elif getattr(event, "num", None) == 5:
+                canvas.yview_scroll(1, "units")
+            elif getattr(event, "delta", 0):
+                step = -1 if event.delta > 0 else 1
+                canvas.yview_scroll(step, "units")
+
+        top.bind("<MouseWheel>", on_wheel)
+        top.bind("<Button-4>", on_wheel)
+        top.bind("<Button-5>", on_wheel)
+
         top.update_idletasks()
         x = self.button.winfo_rootx()
         y = (
             self.button.winfo_rooty()
             + self.button.winfo_height() + 3
         )
-        width = max(300, self.button.winfo_width())
-        height = min(380, 92 + len(self.values) * 27)
+        import tkinter.font as tkfont
+
+        measure = tkfont.Font(
+            family=self._font, size=9
+        )
+        longest = max(
+            (measure.measure(value) for value in self.values),
+            default=0,
+        )
+        width = max(
+            300,
+            self.button.winfo_width(),
+            min(560, longest + 72),
+        )
+        height = min(460, 132 + len(self.values) * 27)
         screen_w = top.winfo_screenwidth()
         screen_h = top.winfo_screenheight()
         if x + width > screen_w:
@@ -983,6 +1046,7 @@ class _MultiSelect:
         top.bind("<Escape>", lambda event: self._close())
         top.bind("<FocusOut>", lambda event: self._maybe_close(top))
         top.focus_force()
+        search.focus_set()
 
     def _set_all(self, variables, value) -> None:
         for var in variables.values():
@@ -999,6 +1063,8 @@ class _MultiSelect:
 
     def _root_click(self, event) -> None:
         if self._popup is None:
+            return
+        if event.widget is self.button.canvas:
             return
         widget = str(event.widget)
         if widget.startswith(str(self._popup)):
@@ -1229,51 +1295,68 @@ class DesktopApp:
             highlightbackground=self.LINE,
         )
         filters.pack(fill="x", padx=8, pady=(8, 6))
+        row1 = self.tk.Frame(filters, bg=self.PANEL)
+        row1.pack(fill="x")
         self.tk.Label(
-            filters, text="平台", bg=self.PANEL, fg=self.MUTED
+            row1, text="平台", bg=self.PANEL, fg=self.MUTED
         ).pack(side="left")
         self.platform_select = _MultiSelect(
-            filters, "平台", self.tk, self.ttk, self._render,
+            row1, "平台", self.tk, self.ttk, self._render,
             width=14, panel=self.PANEL, line=self.LINE,
             text_color=self.TEXT, muted=self.MUTED,
             accent_color=self.ACCENT, font=self.font,
         )
         self.platform_select.button.pack(
-            side="left", padx=(6, 12)
+            side="left", padx=(6, 14)
         )
         self.tk.Label(
-            filters, text="型号", bg=self.PANEL, fg=self.MUTED
+            row1, text="型号", bg=self.PANEL, fg=self.MUTED
         ).pack(side="left")
         self.model_select = _MultiSelect(
-            filters, "型号", self.tk, self.ttk, self._render,
-            width=20, panel=self.PANEL, line=self.LINE,
+            row1, "型号", self.tk, self.ttk, self._render,
+            width=22, panel=self.PANEL, line=self.LINE,
             text_color=self.TEXT, muted=self.MUTED,
             accent_color=self.ACCENT, font=self.font,
         )
         self.model_select.button.pack(
-            side="left", padx=(6, 12)
+            side="left", padx=(6, 14)
         )
         self.tk.Label(
-            filters, text="搜索", bg=self.PANEL, fg=self.MUTED
+            row1, text="归一化", bg=self.PANEL, fg=self.MUTED
+        ).pack(side="left")
+        self.family_select = _MultiSelect(
+            row1, "归一化", self.tk, self.ttk, self._render,
+            width=22, panel=self.PANEL, line=self.LINE,
+            text_color=self.TEXT, muted=self.MUTED,
+            accent_color=self.ACCENT, font=self.font,
+        )
+        self.family_select.button.pack(
+            side="left", padx=(6, 14)
+        )
+
+        row2 = self.tk.Frame(filters, bg=self.PANEL)
+        row2.pack(fill="x", pady=(6, 0))
+        self.tk.Label(
+            row2, text="搜索", bg=self.PANEL, fg=self.MUTED
         ).pack(side="left")
         self.search_var = self.tk.StringVar()
         search = self.tk.Entry(
-            filters,
+            row2,
             textvariable=self.search_var,
-            width=18,
+            width=24,
             relief="flat",
             highlightthickness=1,
             highlightbackground=self.LINE,
             highlightcolor=self.ACCENT,
         )
-        search.pack(side="left", padx=(6, 12))
+        search.pack(side="left", padx=(6, 14))
         search.bind("<KeyRelease>", lambda event: self._render())
         self.tk.Label(
-            filters, text="最高时价", bg=self.PANEL, fg=self.MUTED
+            row2, text="最高时价", bg=self.PANEL, fg=self.MUTED
         ).pack(side="left")
         self.max_price_var = self.tk.StringVar()
         price = self.tk.Entry(
-            filters,
+            row2,
             textvariable=self.max_price_var,
             width=8,
             relief="flat",
@@ -1281,10 +1364,10 @@ class DesktopApp:
             highlightbackground=self.LINE,
             highlightcolor=self.ACCENT,
         )
-        price.pack(side="left", padx=(6, 12))
+        price.pack(side="left", padx=(6, 14))
         price.bind("<KeyRelease>", lambda event: self._render())
         self._button(
-            filters, "清除筛选", self._clear_filters
+            row2, "清除筛选", self._clear_filters
         ).pack(side="left")
 
         card = self.tk.Frame(
@@ -1545,10 +1628,18 @@ class DesktopApp:
             {record.offer.platform for record in records}
         )
         models = sorted(
+            {
+                record.offer.gpu_model
+                for record in records
+                if record.offer.gpu_model
+            }
+        )
+        families = sorted(
             {model_family(record.offer) for record in records}
         )
         self.platform_select.set_options(platforms)
         self.model_select.set_options(models)
+        self.family_select.set_options(families)
 
     def _sort_by(self, key) -> None:
         if self.sort_key == key:
@@ -1571,6 +1662,8 @@ class DesktopApp:
         self.platform_select._update_text()
         self.model_select.selected.clear()
         self.model_select._update_text()
+        self.family_select.selected.clear()
+        self.family_select._update_text()
         self.search_var.set("")
         self.max_price_var.set("")
         self._render()
@@ -1625,6 +1718,7 @@ class DesktopApp:
             records,
             platforms=self.platform_select.get(),
             models=self.model_select.get(),
+            families=self.family_select.get(),
             query=self.search_var.get(),
             max_price=self._max_price(),
         )
