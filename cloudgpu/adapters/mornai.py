@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import urllib.error
+import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
 from typing import Callable, Optional
@@ -24,6 +25,7 @@ class MornAIAdapter:
     platform = "mornai"
     BASE_URL = "https://api.mornai.cn/app-api"
     MARKET_URL = "https://www.mornai.cn/store/list"
+    DETAIL_URL = "https://www.mornai.cn/store/detail"
     KINDS = ("cloud", "container")
     HEADERS = {
         "tenant-id": "1",
@@ -127,7 +129,10 @@ class MornAIAdapter:
                     machine_id=None,
                     price_per_hour=None,
                     charge_type=None,
-                    url=self.MARKET_URL,
+                    url=(
+                        f"{self.DETAIL_URL}?"
+                        + urllib.parse.urlencode({"name": name})
+                    ),
                     checked_at=checked_at,
                     extra=extra,
                 )

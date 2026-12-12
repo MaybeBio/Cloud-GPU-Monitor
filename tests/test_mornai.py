@@ -74,7 +74,7 @@ class MornAIAdapterTests(unittest.TestCase):
         self.assertEqual(offer.gpu_memory_gb, 24)
         self.assertEqual(offer.free, 3)
         self.assertIsNone(offer.total)
-        self.assertEqual(offer.url, MornAIAdapter.MARKET_URL)
+        self.assertIn("/store/detail?name=X", offer.url)
 
     def test_parses_container_fixture(self):
         adapter, calls = self.make(load("mornai_container.json"))

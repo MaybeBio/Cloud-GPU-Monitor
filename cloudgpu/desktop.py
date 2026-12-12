@@ -607,42 +607,230 @@ def main(argv=None) -> int:
     return 0
 
 
-class _MultiSelect:
-    """按钮 + 弹出复选列表，模拟 Web 端的多选下拉。"""
+class _RoundedButton:
+    """用 Canvas 画的圆角按钮，保持 tkinter 零依赖。"""
 
     def __init__(
-        self, parent, title, tk, ttk, on_change, width=18
+        self,
+        parent,
+        text,
+        command,
+        tk,
+        font,
+        *,
+        accent=False,
+        panel="#ffffff",
+        line="#dbe2ea",
+        text_color="#172033",
+        muted="#64748b",
+        accent_color="#2563eb",
+        width=None,
+        height=34,
+        padx=14,
+    ) -> None:
+        self.tk = tk
+        self.font = font
+        self.accent = accent
+        self.panel = panel
+        self.line = line
+        self.text_color = text_color
+        self.muted = muted
+        self.accent_color = accent_color
+        self.command = command
+        self.text = text
+        self.state = "normal"
+        self.padx = padx
+        self.height = height
+        self._fixed_width = width
+        self.width = width or 80
+        self._measure()
+        self.canvas = tk.Canvas(
+            parent,
+            width=self.width,
+            height=height,
+            bg=parent.cget("bg"),
+            highlightthickness=0,
+            cursor="hand2",
+        )
+        self.canvas.bind("<Button-1>", self._click)
+        self.canvas.bind("<Enter>", lambda event: self._hover(True))
+        self.canvas.bind("<Leave>", lambda event: self._hover(False))
+        self._hovered = False
+        self._draw()
+
+    def _measure(self) -> None:
+        if self._fixed_width is not None:
+            self.width = self._fixed_width
+            return
+        import tkinter.font as tkfont
+
+        weight = "bold" if self.accent else "normal"
+        measure = tkfont.Font(
+            family=self.font, size=10, weight=weight
+        )
+        self.width = measure.measure(self.text) + self.padx * 2
+
+    def _draw(self) -> None:
+        self.canvas.delete("all")
+        if self.state == "disabled":
+            fill = "#e7ece8"
+            outline = "#d8e2da"
+            fg = "#9aa8a0"
+        elif self.accent:
+            fill = "#24633e" if self._hovered else self.accent_color
+            outline = fill
+            fg = "#ffffff"
+        else:
+            fill = "#f2f8f3" if self._hovered else self.panel
+            outline = self.line
+            fg = self.text_color
+        self._rounded(
+            2, 2, self.width - 2, self.height - 2,
+            10, fill, outline,
+        )
+        self.canvas.create_text(
+            self.width / 2,
+            self.height / 2,
+            text=self.text,
+            fill=fg,
+            font=(
+                self.font, 10,
+                "bold" if self.accent else "normal",
+            ),
+        )
+
+    def _rounded(self, x1, y1, x2, y2, radius, fill, outline):
+        points = [
+            x1 + radius, y1,
+            x2 - radius, y1,
+            x2, y1,
+            x2, y1 + radius,
+            x2, y2 - radius,
+            x2, y2,
+            x2 - radius, y2,
+            x1 + radius, y2,
+            x1, y2,
+            x1, y2 - radius,
+            x1, y1 + radius,
+            x1, y1,
+        ]
+        self.canvas.create_polygon(
+            points,
+            smooth=True,
+            splinesteps=24,
+            fill=fill,
+            outline=outline,
+            width=1,
+        )
+
+    def _hover(self, value) -> None:
+        if self.state == "disabled":
+            return
+        self._hovered = value
+        self._draw()
+
+    def _click(self, event=None) -> None:
+        if self.state == "disabled":
+            return
+        self.command()
+
+    def configure(self, cnf=None, **kwargs) -> None:
+        if cnf:
+            kwargs.update(cnf)
+        text = kwargs.pop("text", None)
+        state = kwargs.pop("state", None)
+        if text is not None and text != self.text:
+            self.text = text
+            self._measure()
+            self.canvas.configure(width=self.width)
+        if state is not None:
+            self.state = state
+            self.canvas.configure(
+                cursor=(
+                    "arrow" if state == "disabled" else "hand2"
+                )
+            )
+        if kwargs:
+            self.canvas.configure(**kwargs)
+        self._draw()
+
+    def pack(self, *args, **kwargs):
+        return self.canvas.pack(*args, **kwargs)
+
+    def grid(self, *args, **kwargs):
+        return self.canvas.grid(*args, **kwargs)
+
+    def place(self, *args, **kwargs):
+        return self.canvas.place(*args, **kwargs)
+
+    def bind(self, *args, **kwargs):
+        return self.canvas.bind(*args, **kwargs)
+
+    def winfo_rootx(self):
+        return self.canvas.winfo_rootx()
+
+    def winfo_rooty(self):
+        return self.canvas.winfo_rooty()
+
+    def winfo_width(self):
+        return self.canvas.winfo_width()
+
+    def winfo_height(self):
+        return self.canvas.winfo_height()
+
+    def destroy(self):
+        return self.canvas.destroy()
+
+
+class _MultiSelect:
+    """按钮 + 锚定下拉复选面板，和 Web 端多选下拉类似。"""
+
+    def __init__(
+        self,
+        parent,
+        title,
+        tk,
+        ttk,
+        on_change,
+        *,
+        width=18,
+        panel="#ffffff",
+        line="#dbe2ea",
+        text_color="#172033",
+        muted="#64748b",
+        accent_color="#2563eb",
+        font="Segoe UI",
     ) -> None:
         self.parent = parent
         self.title = title
         self.tk = tk
         self.ttk = ttk
         self.on_change = on_change
+        self._panel = panel
+        self._line = line
+        self._text = text_color
+        self._muted = muted
+        self._font = font
         self.values = []
         self.selected = set()
-        self.text = tk.StringVar(value=title)
-        self.button = tk.Button(
+        self._popup = None
+        self.button = _RoundedButton(
             parent,
-            textvariable=self.text,
-            command=self.open,
-            width=width,
-            anchor="w",
-            bg="#ffffff",
-            fg="#172033",
-            activebackground="#eef4ff",
-            relief="flat",
-            bd=0,
-            padx=8,
-            pady=5,
-            cursor="hand2",
-            highlightthickness=1,
-            highlightbackground="#dbe2ea",
+            f"全部{title} ▾",
+            self.open,
+            tk,
+            font,
+            panel=panel,
+            line=line,
+            text_color=text_color,
+            muted=muted,
+            accent_color=accent_color,
+            width=width * 9,
         )
 
     def set_options(self, values) -> None:
         self.values = list(values)
-        allowed = set(self.values)
-        self.selected &= allowed
+        self.selected &= set(self.values)
         self._update_text()
 
     def get(self):
@@ -650,36 +838,47 @@ class _MultiSelect:
 
     def _update_text(self) -> None:
         if self.selected:
-            self.text.set(
-                f"{self.title} {len(self.selected)} 项"
-            )
+            text = f"{self.title} {len(self.selected)} 项 ▾"
         else:
-            self.text.set(f"全部{self.title}")
+            text = f"全部{self.title} ▾"
+        self.button.configure(text=text)
 
     def open(self) -> None:
+        if self._popup is not None:
+            self._close()
+            return
         tk = self.tk
         top = tk.Toplevel(self.parent)
-        top.title(f"选择{self.title}")
-        top.configure(bg="#ffffff")
-        top.transient(self.parent.winfo_toplevel())
-        top.geometry("340x460")
-        top.minsize(280, 320)
+        top.overrideredirect(True)
+        top.configure(bg=self._line)
+        top.attributes("-topmost", True)
+        self._popup = top
+        self._root_bind = self.parent.winfo_toplevel().bind(
+            "<Button-1>", self._root_click, add="+"
+        )
 
-        header = tk.Frame(top, bg="#ffffff", padx=12, pady=10)
+        shell = tk.Frame(
+            top, bg=self._panel, padx=1, pady=1
+        )
+        shell.pack(fill="both", expand=True)
+        header = tk.Frame(
+            shell, bg=self._panel, padx=8, pady=6
+        )
         header.pack(fill="x")
         tk.Label(
             header,
-            text=f"选择{self.title}（可多选）",
-            bg="#ffffff",
-            fg="#172033",
-            anchor="w",
-            font=("Segoe UI", 10, "bold"),
+            text=f"选择{self.title}",
+            bg=self._panel,
+            fg=self._text,
+            font=(self._font, 9, "bold"),
         ).pack(side="left")
 
-        body = tk.Frame(top, bg="#ffffff", padx=12)
+        body = tk.Frame(
+            shell, bg=self._panel, padx=8, pady=0
+        )
         body.pack(fill="both", expand=True)
         canvas = tk.Canvas(
-            body, bg="#ffffff", highlightthickness=0
+            body, bg=self._panel, highlightthickness=0
         )
         scroll = self.ttk.Scrollbar(
             body, orient="vertical", command=canvas.yview
@@ -687,15 +886,16 @@ class _MultiSelect:
         canvas.configure(yscrollcommand=scroll.set)
         canvas.pack(side="left", fill="both", expand=True)
         scroll.pack(side="right", fill="y")
-        inner = tk.Frame(canvas, bg="#ffffff")
+        inner = tk.Frame(canvas, bg=self._panel)
         window = canvas.create_window(
             (0, 0), window=inner, anchor="nw"
         )
-
-        def resize(event):
-            canvas.itemconfigure(window, width=event.width)
-
-        canvas.bind("<Configure>", resize)
+        canvas.bind(
+            "<Configure>",
+            lambda event: canvas.itemconfigure(
+                window, width=event.width
+            ),
+        )
         inner.bind(
             "<Configure>",
             lambda event: canvas.configure(
@@ -706,110 +906,132 @@ class _MultiSelect:
         variables = {}
         if not self.values:
             tk.Label(
-                inner,
-                text="暂无可选项",
-                bg="#ffffff",
-                fg="#64748b",
-                anchor="w",
-            ).pack(fill="x", pady=8)
+                inner, text="暂无可选项", bg=self._panel,
+                fg=self._muted, anchor="w",
+            ).pack(fill="x", pady=6)
         for value in self.values:
             var = tk.BooleanVar(value=value in self.selected)
             variables[value] = var
-            check = tk.Checkbutton(
+            tk.Checkbutton(
                 inner,
                 text=value,
                 variable=var,
                 anchor="w",
-                bg="#ffffff",
-                fg="#172033",
-                activebackground="#ffffff",
-                activeforeground="#172033",
-                selectcolor="#e8f0fe",
+                bg=self._panel,
+                fg=self._text,
+                activebackground=self._panel,
+                activeforeground=self._text,
+                selectcolor="#e3f2e6",
                 relief="flat",
                 bd=0,
                 padx=4,
                 pady=2,
-                font=("Segoe UI", 9),
-            )
-            check.pack(fill="x")
+                font=(self._font, 9),
+                command=lambda: self._apply(variables),
+            ).pack(fill="x")
 
-        footer = tk.Frame(top, bg="#ffffff", padx=12, pady=10)
-        footer.pack(fill="x")
+        footer = tk.Frame(
+            shell, bg=self._panel, padx=8, pady=6
+        )
+        footer.pack(side="bottom", fill="x")
+        body.pack_forget()
         tk.Button(
-            footer,
-            text="全选",
-            command=lambda: [v.set(True) for v in variables.values()],
-            relief="flat",
-            bg="#eef2f7",
-            fg="#172033",
-            padx=10,
-            pady=4,
-            cursor="hand2",
+            footer, text="全选",
+            command=lambda: self._set_all(variables, True),
+            relief="flat", bg="#eef5ef", fg=self._text,
+            padx=8, pady=2, cursor="hand2",
         ).pack(side="left")
         tk.Button(
-            footer,
-            text="清空",
-            command=lambda: [v.set(False) for v in variables.values()],
-            relief="flat",
-            bg="#eef2f7",
-            fg="#172033",
-            padx=10,
-            pady=4,
-            cursor="hand2",
+            footer, text="清空",
+            command=lambda: self._set_all(variables, False),
+            relief="flat", bg="#eef5ef", fg=self._text,
+            padx=8, pady=2, cursor="hand2",
         ).pack(side="left", padx=(6, 0))
-
-        def cancel():
-            top.destroy()
-
-        def confirm():
-            self.selected = {
-                value for value, variable in variables.items()
-                if variable.get()
-            }
-            self._update_text()
-            top.destroy()
-            self.on_change()
-
         tk.Button(
-            footer,
-            text="取消",
-            command=cancel,
-            relief="flat",
-            bg="#ffffff",
-            fg="#64748b",
-            padx=10,
-            pady=4,
-            cursor="hand2",
+            footer, text="关闭", command=self._close,
+            relief="flat", bg=self._panel, fg=self._muted,
+            padx=8, pady=2, cursor="hand2",
         ).pack(side="right")
-        tk.Button(
-            footer,
-            text="确定",
-            command=confirm,
-            relief="flat",
-            bg="#2563eb",
-            fg="#ffffff",
-            activebackground="#1d4ed8",
-            activeforeground="#ffffff",
-            padx=14,
-            pady=4,
-            cursor="hand2",
-        ).pack(side="right", padx=(0, 6))
+        body.pack(fill="both", expand=True)
 
-        top.bind("<Escape>", lambda event: cancel())
-        top.grab_set()
-        top.focus_set()
+        top.update_idletasks()
+        x = self.button.winfo_rootx()
+        y = (
+            self.button.winfo_rooty()
+            + self.button.winfo_height() + 3
+        )
+        width = max(300, self.button.winfo_width())
+        height = min(380, 92 + len(self.values) * 27)
+        screen_w = top.winfo_screenwidth()
+        screen_h = top.winfo_screenheight()
+        if x + width > screen_w:
+            x = max(0, screen_w - width - 8)
+        if y + height > screen_h:
+            y = max(0, self.button.winfo_rooty() - height - 3)
+        top.geometry(f"{width}x{height}+{x}+{y}")
+        top.bind("<Escape>", lambda event: self._close())
+        top.bind("<FocusOut>", lambda event: self._maybe_close(top))
+        top.focus_force()
+
+    def _set_all(self, variables, value) -> None:
+        for var in variables.values():
+            var.set(value)
+        self._apply(variables)
+
+    def _apply(self, variables) -> None:
+        self.selected = {
+            value for value, var in variables.items()
+            if var.get()
+        }
+        self._update_text()
+        self.on_change()
+
+    def _root_click(self, event) -> None:
+        if self._popup is None:
+            return
+        widget = str(event.widget)
+        if widget.startswith(str(self._popup)):
+            return
+        self._close()
+
+    def _maybe_close(self, top) -> None:
+        if self._popup is not top:
+            return
+        try:
+            focus = top.focus_get()
+        except Exception:
+            focus = None
+        if focus is None or not str(focus).startswith(str(top)):
+            self._close()
+
+    def _close(self) -> None:
+        top = self._popup
+        self._popup = None
+        bind_id = getattr(self, "_root_bind", None)
+        if bind_id:
+            try:
+                self.parent.winfo_toplevel().unbind(
+                    "<Button-1>", bind_id
+                )
+            except Exception:
+                pass
+        if top is not None:
+            try:
+                top.destroy()
+            except Exception:
+                pass
 
 
 class DesktopApp:
-    BG = "#f3f5f9"
-    PANEL = "#ffffff"
-    LINE = "#dbe2ea"
-    TEXT = "#172033"
-    MUTED = "#64748b"
-    ACCENT = "#2563eb"
-    ACCENT_SOFT = "#e8f0fe"
-    RED = "#dc2626"
-    AMBER = "#b45309"
+    BG = "#e9f4ea"
+    PANEL = "#fbfdfb"
+    LINE = "#cfe1d2"
+    TEXT = "#1e2f24"
+    MUTED = "#5f7466"
+    ACCENT = "#2f7d4f"
+    ACCENT_SOFT = "#e3f2e6"
+    RED = "#b42318"
+    AMBER = "#a15c00"
 
     def __init__(self, root, service, config_path, tk, ttk) -> None:
         self.root = root
@@ -828,16 +1050,20 @@ class DesktopApp:
         self.sort_reverse = False
         self.drawer_open = False
         self._last_record_key = None
+        self._detail_lines = None
+        self._rebuilding = False
+        self._force_open = False
         self.prefs = load_desktop_prefs()
         self.font = (
-            "Segoe UI" if sys.platform == "win32" else "Helvetica"
+            "Microsoft YaHei UI"
+            if sys.platform == "win32" else "Helvetica"
         )
 
         root.title("cloudgpu 空闲监控")
-        root.geometry(self.prefs.get("geometry", "1280x800"))
+        root.geometry(self.prefs.get("geometry", "1320x820"))
         root.minsize(980, 680)
         root.configure(bg=self.BG)
-        root.option_add("*Font", (self.font, 9))
+        root.option_add("*Font", (self.font, 10))
         self._setup_style()
 
         self._build_header()
@@ -867,23 +1093,23 @@ class DesktopApp:
             style.theme_use("clam")
         style.configure(
             "Treeview",
-            rowheight=28,
-            font=(self.font, 9),
+            rowheight=30,
+            font=(self.font, 10),
             background=self.PANEL,
             fieldbackground=self.PANEL,
             borderwidth=0,
         )
         style.configure(
             "Treeview.Heading",
-            font=(self.font, 9, "bold"),
-            background="#eef2f7",
-            foreground=self.TEXT,
+            font=(self.font, 10, "bold"),
+            background="#e4f1e6",
+            foreground=self.ACCENT,
             relief="flat",
             padding=(6, 6),
         )
         style.map(
             "Treeview",
-            background=[("selected", "#dbeafe")],
+            background=[("selected", "#d9efdc")],
             foreground=[("selected", self.TEXT)],
         )
         style.configure(
@@ -894,8 +1120,8 @@ class DesktopApp:
         )
         style.configure(
             "TNotebook.Tab",
-            padding=(18, 8),
-            font=(self.font, 9),
+            padding=(18, 9),
+            font=(self.font, 10, "bold"),
         )
         style.map(
             "TNotebook.Tab",
@@ -906,35 +1132,18 @@ class DesktopApp:
     def _button(
         self, parent, text, command, *, accent=False, width=None
     ):
-        if accent:
-            bg = self.ACCENT
-            fg = "#ffffff"
-            active_bg = "#1d4ed8"
-            active_fg = "#ffffff"
-            border = self.ACCENT
-        else:
-            bg = self.PANEL
-            fg = self.TEXT
-            active_bg = self.ACCENT_SOFT
-            active_fg = self.TEXT
-            border = self.LINE
-        return self.tk.Button(
+        return _RoundedButton(
             parent,
-            text=text,
-            command=command,
-            width=width,
-            bg=bg,
-            fg=fg,
-            activebackground=active_bg,
-            activeforeground=active_fg,
-            relief="flat",
-            bd=0,
-            padx=12,
-            pady=5,
-            cursor="hand2",
-            highlightthickness=1,
-            highlightbackground=border,
-            font=(self.font, 9),
+            text,
+            command,
+            self.tk,
+            self.font,
+            accent=accent,
+            panel=self.PANEL,
+            line=self.LINE,
+            text_color=self.TEXT,
+            muted=self.MUTED,
+            accent_color=self.ACCENT,
         )
 
     def _build_header(self) -> None:
@@ -942,6 +1151,9 @@ class DesktopApp:
             self.root, bg=self.PANEL, padx=16, pady=10
         )
         header.pack(fill="x")
+        self.tk.Frame(
+            self.root, bg=self.ACCENT, height=3
+        ).pack(fill="x")
         left = self.tk.Frame(header, bg=self.PANEL)
         left.pack(side="left", fill="x", expand=True)
         self.tk.Label(
@@ -949,7 +1161,7 @@ class DesktopApp:
             text="cloudgpu 空闲监控",
             bg=self.PANEL,
             fg=self.TEXT,
-            font=(self.font, 15, "bold"),
+            font=(self.font, 17, "bold"),
             anchor="w",
         ).pack(fill="x")
         self.tk.Label(
@@ -957,7 +1169,7 @@ class DesktopApp:
             text=self.config_path,
             bg=self.PANEL,
             fg=self.MUTED,
-            font=(self.font, 8),
+            font=(self.font, 9),
             anchor="w",
         ).pack(fill="x")
         self.status = self.tk.StringVar(value="等待第一次刷新…")
@@ -1011,7 +1223,9 @@ class DesktopApp:
         ).pack(side="left")
         self.platform_select = _MultiSelect(
             filters, "平台", self.tk, self.ttk, self._render,
-            width=14,
+            width=14, panel=self.PANEL, line=self.LINE,
+            text_color=self.TEXT, muted=self.MUTED,
+            accent_color=self.ACCENT, font=self.font,
         )
         self.platform_select.button.pack(
             side="left", padx=(6, 12)
@@ -1021,7 +1235,9 @@ class DesktopApp:
         ).pack(side="left")
         self.model_select = _MultiSelect(
             filters, "型号", self.tk, self.ttk, self._render,
-            width=20,
+            width=20, panel=self.PANEL, line=self.LINE,
+            text_color=self.TEXT, muted=self.MUTED,
+            accent_color=self.ACCENT, font=self.font,
         )
         self.model_select.button.pack(
             side="left", padx=(6, 12)
@@ -1089,7 +1305,7 @@ class DesktopApp:
                 anchor="w",
             )
         self.tree.tag_configure(
-            "odd", background="#fbfcfe"
+            "odd", background="#f7fbf7"
         )
         self.tree.tag_configure(
             "even", background=self.PANEL
@@ -1118,12 +1334,7 @@ class DesktopApp:
         self.tree.bind(
             "<<TreeviewSelect>>", self._show_detail
         )
-        self.tree.bind(
-            "<Button-1>",
-            lambda event: self.root.after_idle(
-                self._show_detail
-            ),
-        )
+        self.tree.bind("<Button-1>", self._on_row_click)
         self.tree.bind(
             "<Double-1>", lambda event: self._activate_record()
         )
@@ -1173,7 +1384,7 @@ class DesktopApp:
             ("state", "状态", 70),
             ("last_success", "最后成功", 190),
             ("errors", "错误次数", 80),
-            ("last_error", "最近错误", 460),
+            ("last_error", "最近错误", 1100),
         )
         self.health_tree = self.ttk.Treeview(
             card,
@@ -1198,32 +1409,20 @@ class DesktopApp:
             command=self.health_tree.yview,
         )
         yscroll.grid(row=0, column=1, sticky="ns")
+        xscroll = self.ttk.Scrollbar(
+            card,
+            orient="horizontal",
+            command=self.health_tree.xview,
+        )
+        xscroll.grid(row=1, column=0, sticky="ew")
         card.grid_rowconfigure(0, weight=1)
         card.grid_columnconfigure(0, weight=1)
-        self.health_tree.configure(yscrollcommand=yscroll.set)
-
-        self.tk.Label(
-            self.health_page,
-            text="错误详情",
-            bg=self.BG,
-            fg=self.MUTED,
-            anchor="w",
-        ).pack(fill="x", padx=10)
-        self.errors = self.tk.Text(
-            self.health_page,
-            height=7,
-            wrap="word",
-            state="disabled",
-            bg=self.PANEL,
-            fg=self.TEXT,
-            relief="flat",
-            highlightthickness=1,
-            highlightbackground=self.LINE,
-            padx=10,
-            pady=8,
+        self.health_tree.configure(
+            yscrollcommand=yscroll.set,
+            xscrollcommand=xscroll.set,
         )
-        self.errors.pack(
-            fill="x", padx=8, pady=(2, 8)
+        self.health_tree.bind(
+            "<Double-1>", self._show_health_error
         )
 
     def _build_drawer(self) -> None:
@@ -1246,7 +1445,7 @@ class DesktopApp:
             textvariable=self.drawer_title,
             bg=self.PANEL,
             fg=self.TEXT,
-            font=(self.font, 12, "bold"),
+            font=(self.font, 13, "bold"),
             anchor="w",
         ).pack(side="left", fill="x", expand=True)
         self.tk.Button(
@@ -1300,7 +1499,7 @@ class DesktopApp:
             foreground=self.TEXT, spacing3=4,
         )
         self.detail.tag_configure(
-            "section", font=(self.font, 9, "bold"),
+            "section", font=(self.font, 10, "bold"),
             foreground=self.ACCENT, spacing1=8, spacing3=3,
         )
         self.detail.tag_configure(
@@ -1447,29 +1646,35 @@ class DesktopApp:
             )
         self._records = filtered
 
-        for item in self.tree.get_children():
-            self.tree.delete(item)
-        for index, record in enumerate(filtered):
-            status = record.row.get("target_status") or {}
-            tags = ["odd" if index % 2 else "even"]
-            if status.get("stale"):
-                tags.append("stale")
-            elif status.get("error_count"):
-                tags.append("error")
-            self.tree.insert(
-                "",
-                "end",
-                values=record.cells(),
-                iid=str(index),
-                tags=tuple(tags),
-            )
-        if selected_key is not None:
+        yview = self.tree.yview()
+        self._rebuilding = True
+        try:
+            for item in self.tree.get_children():
+                self.tree.delete(item)
             for index, record in enumerate(filtered):
-                if self._record_key(record) == selected_key:
-                    self.tree.selection_set(str(index))
-                    self.tree.focus(str(index))
-                    self.tree.see(str(index))
-                    break
+                status = record.row.get("target_status") or {}
+                tags = ["odd" if index % 2 else "even"]
+                if status.get("stale"):
+                    tags.append("stale")
+                elif status.get("error_count"):
+                    tags.append("error")
+                self.tree.insert(
+                    "",
+                    "end",
+                    values=record.cells(),
+                    iid=str(index),
+                    tags=tuple(tags),
+                )
+            if selected_key is not None:
+                for index, record in enumerate(filtered):
+                    if self._record_key(record) == selected_key:
+                        self.tree.selection_set(str(index))
+                        self.tree.focus(str(index))
+                        break
+        finally:
+            self._rebuilding = False
+        if yview[0] > 0 or yview[1] < 1:
+            self.tree.yview_moveto(yview[0])
 
         self.status.set(desktop_status(state))
         account = desktop_account_text(state)
@@ -1482,8 +1687,26 @@ class DesktopApp:
         self._render_health(state)
         self._show_detail()
 
+    def _show_health_error(self, event=None) -> None:
+        selection = self.health_tree.selection()
+        if not selection:
+            return
+        values = self.health_tree.item(
+            selection[0], "values"
+        )
+        if not values:
+            return
+        from tkinter import messagebox
+
+        messagebox.showinfo(
+            "最近错误",
+            f"{values[0]} ({values[1]})\n\n{values[5]}",
+        )
+
     def _render_health(self, state) -> None:
         rows = desktop_health_rows(state)
+        yview = self.health_tree.yview()
+        xview = self.health_tree.xview()
         for item in self.health_tree.get_children():
             self.health_tree.delete(item)
         abnormal = 0
@@ -1504,6 +1727,10 @@ class DesktopApp:
                 iid=str(index),
                 tags=tag,
             )
+        if yview[0] > 0 or yview[1] < 1:
+            self.health_tree.yview_moveto(yview[0])
+        if xview[0] > 0 or xview[1] < 1:
+            self.health_tree.xview_moveto(xview[0])
         snapshot = state.snapshot
         if snapshot is None:
             self.health_summary.set("尚未成功刷新")
@@ -1526,19 +1753,24 @@ class DesktopApp:
             ),
         )
 
-        lines = desktop_health_lines(state)
-        lines.extend(desktop_error_lines(state))
-        self.errors.configure(state="normal")
-        self.errors.delete("1.0", "end")
-        self.errors.insert(
-            "1.0", "\n".join(lines) if lines else "全部正常"
-        )
-        self.errors.configure(state="disabled")
+
+    def _on_row_click(self, event=None) -> None:
+        if event is None:
+            return
+        try:
+            row = self.tree.identify_row(event.y)
+        except Exception:
+            row = ""
+        if not row:
+            return
+        self._force_open = True
+        self.root.after_idle(self._show_detail)
 
     def _show_detail(self, event=None) -> None:
         record = self._selected_record()
         if record is None:
-            self._hide_drawer()
+            if not self._rebuilding:
+                self._hide_drawer()
             return
         key = self._record_key(record)
         lines = desktop_detail_lines(
@@ -1546,6 +1778,16 @@ class DesktopApp:
             target=record.target,
             row=record.row,
         )
+        same = key == self._last_record_key
+        if (
+            same
+            and self._detail_lines == lines
+            and self.drawer_open
+        ):
+            self._update_actions(record)
+            return
+        yview = self.detail.yview() if same else (0.0, 1.0)
+        self._detail_lines = lines
         self.drawer_title.set("机器详情")
         self.detail.configure(state="normal")
         self.detail.delete("1.0", "end")
@@ -1573,7 +1815,13 @@ class DesktopApp:
             else:
                 self.detail.insert("end", line + "\n")
         self.detail.configure(state="disabled")
-        if key != self._last_record_key:
+        if same and (yview[0] > 0 or yview[1] < 1):
+            self.detail.yview_moveto(yview[0])
+        if self._force_open:
+            self._force_open = False
+            self._last_record_key = key
+            self._show_drawer()
+        elif not same:
             self._last_record_key = key
             self._show_drawer()
         self._update_actions(record)
@@ -1728,8 +1976,8 @@ class DesktopApp:
             )
         tree.pack(fill="both", expand=True, padx=10, pady=10)
 
-        bottom = self.tk.Frame(top, bg=self.BG, padx=10, pady=(0, 10))
-        bottom.pack(fill="x")
+        bottom = self.tk.Frame(top, bg=self.BG, padx=10, pady=0)
+        bottom.pack(fill="x", pady=(0, 10))
         self.tk.Label(
             bottom,
             text="双击机器打开具体租用页",

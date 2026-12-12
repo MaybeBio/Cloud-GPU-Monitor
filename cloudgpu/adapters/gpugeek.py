@@ -229,7 +229,15 @@ class GPUGeekAdapter:
                     machine_id=machine_id,
                     price_per_hour=None,
                     charge_type="monthly",
-                    url=self.MARKET_URL,
+                    url=(
+                        "https://gpugeek.com/gpuBms/create-bms?"
+                        + urllib.parse.urlencode(
+                            {
+                                "gpuName": row["gpu_name"],
+                                "dcId": row["dc_id"],
+                            }
+                        )
+                    ),
                     checked_at=checked_at,
                     extra={
                         "price_per_month": monthly,

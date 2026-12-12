@@ -859,9 +859,13 @@ function render(data) {
   const detail = document.getElementById("detail");
   const backdrop = document.getElementById("detail-backdrop");
   if (selectedIndex >= 0) {
+    const previousScroll = detail.scrollTop;
+    const sameKey = detail.dataset.key === selectedKey;
     detail.innerHTML = detailHtml(rows[selectedIndex]);
+    detail.dataset.key = selectedKey;
     detail.hidden = false;
     backdrop.hidden = false;
+    detail.scrollTop = sameKey ? previousScroll : 0;
   } else {
     detail.hidden = true;
     backdrop.hidden = true;
@@ -884,6 +888,7 @@ function closeDetail() {
   document.getElementById("detail").hidden = true;
   document.getElementById("detail-backdrop").hidden = true;
   document.getElementById("detail").innerHTML = "";
+  delete document.getElementById("detail").dataset.key;
   if (latest) render(latest);
 }
 function apply() {

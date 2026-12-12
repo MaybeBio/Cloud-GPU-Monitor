@@ -601,6 +601,11 @@ class BMSOfferTests(unittest.TestCase):
             }],
         )
         self.assertTrue(offer.machine_id.startswith("bms:qingyang-a:"))
+        target = urlparse(offer.url)
+        self.assertEqual(target.path, "/gpuBms/create-bms")
+        params = parse_qs(target.query)
+        self.assertEqual(params["gpuName"], [offer.gpu_model])
+        self.assertEqual(params["dcId"], [offer.extra["dc_id"]])
 
     def test_missing_price_keeps_none_and_empty_plans(self):
         item = copy.deepcopy(load("gpugeek_bms_page1.json")["data"]["list"][0])
