@@ -561,7 +561,30 @@ def load_desktop_prefs(path=None) -> dict:
                 widths[key] = value
         if widths:
             result["columns"] = widths
+    last = data.get("last_config")
+    if isinstance(last, str) and last:
+        result["last_config"] = last
+    recent = data.get("recent_configs")
+    if isinstance(recent, list):
+        paths = [
+            item for item in recent
+            if isinstance(item, str) and item
+        ]
+        if paths:
+            result["recent_configs"] = paths[:8]
     return result
+
+
+def remember_config(path) -> None:
+    text = str(Path(path).expanduser())
+    prefs = load_desktop_prefs()
+    prefs["last_config"] = text
+    recent = [
+        item for item in prefs.get("recent_configs", ())
+        if item != text
+    ]
+    prefs["recent_configs"] = [text] + recent[:7]
+    save_desktop_prefs(prefs)
 
 
 def save_desktop_prefs(prefs, path=None) -> None:
@@ -595,29 +618,34 @@ def main(argv=None) -> int:
         )
         return 2
 
-    path = _config_path(args.config)
-    if not path.exists():
-        path = _pick_config()
-        if path is None:
-            return 2
-
-    try:
-        config = load_config(path)
-    except ConfigError as exc:
-        try:
-            root = tk.Tk()
-            root.withdraw()
-            messagebox.showerror("配置错误", str(exc))
-            root.destroy()
-        except Exception:
-            print(f"错误: {exc}", file=sys.stderr)
-        return 2
-
     try:
         root = tk.Tk()
     except Exception as exc:
         print(f"错误: 无法打开桌面窗口: {exc}", file=sys.stderr)
         return 2
+
+    path = _config_path(args.config)
+    config = None
+    while config is None:
+        if path is None or not path.exists():
+            path = _welcome_choose(root, tk, ttk)
+            if path is None:
+                root.destroy()
+                return 0
+        try:
+            config = load_config(path)
+        except ConfigError as exc:
+            messagebox.showerror(
+                "配置错误",
+                f"{path}\n\n{exc}",
+                parent=root,
+            )
+            path = None
+            continue
+
+    remember_config(path)
+    for child in root.winfo_children():
+        child.destroy()
 
     service = DashboardService(config)
     app = DesktopApp(root, service, str(path), tk, ttk)
@@ -626,6 +654,166 @@ def main(argv=None) -> int:
     finally:
         service.stop()
     return 0
+
+
+def _welcome_choose(root, tk, ttk):
+    """没有可用配置时的启动页：选择 config.json 后进入主界面。"""
+    for child in root.winfo_children():
+        child.destroy()
+    root.title("cloudgpu 空闲监控")
+    root.configure(bg=DesktopApp.BG)
+    root.geometry("700x540")
+    root.update_idletasks()
+    width, height = 700, 540
+    x = max(0, (root.winfo_screenwidth() - width) // 2)
+    y = max(0, (root.winfo_screenheight() - height) // 2)
+    root.geometry(f"{width}x{height}+{x}+{y}")
+
+    selected = tk.StringVar()
+    root.protocol(
+        "WM_DELETE_WINDOW",
+        lambda: selected.set("__exit__"),
+    )
+
+    header = tk.Frame(root, bg=DesktopApp.PANEL, padx=28, pady=22)
+    header.pack(fill="x")
+    tk.Label(
+        header,
+        text="cloudgpu 空闲监控",
+        bg=DesktopApp.PANEL,
+        fg=DesktopApp.TEXT,
+        font=("Microsoft YaHei UI" if sys.platform == "win32"
+              else "Helvetica", 20, "bold"),
+        anchor="w",
+    ).pack(fill="x")
+    tk.Label(
+        header,
+        text="选择配置文件开始监控，之后启动会自动打开上次的文件",
+        bg=DesktopApp.PANEL,
+        fg=DesktopApp.MUTED,
+        font=("Microsoft YaHei UI" if sys.platform == "win32"
+              else "Helvetica", 10),
+        anchor="w",
+    ).pack(fill="x", pady=(8, 0))
+    tk.Frame(
+        root, bg=DesktopApp.ACCENT, height=3
+    ).pack(fill="x")
+
+    body = tk.Frame(root, bg=DesktopApp.BG, padx=28, pady=22)
+    body.pack(fill="both", expand=True)
+    tk.Label(
+        body,
+        text="最近的配置文件",
+        bg=DesktopApp.BG,
+        fg=DesktopApp.MUTED,
+        anchor="w",
+        font=("Microsoft YaHei UI" if sys.platform == "win32"
+              else "Helvetica", 10, "bold"),
+    ).pack(fill="x")
+
+    prefs = load_desktop_prefs()
+    candidates = []
+    default = Path.home() / ".cloudgpu" / "config.json"
+    for item in [default] + list(
+        prefs.get("recent_configs", ())
+    ):
+        candidate = Path(item).expanduser()
+        if candidate.exists() and candidate not in candidates:
+            candidates.append(candidate)
+
+    if candidates:
+        for candidate in candidates[:6]:
+            row = tk.Frame(
+                body, bg=DesktopApp.PANEL, padx=12, pady=8,
+                highlightthickness=1,
+                highlightbackground=DesktopApp.LINE,
+            )
+            row.pack(fill="x", pady=(8, 0))
+            tk.Button(
+                row,
+                text=candidate.name,
+                command=lambda p=candidate: selected.set(str(p)),
+                bg=DesktopApp.PANEL,
+                fg=DesktopApp.ACCENT,
+                activebackground=DesktopApp.ACCENT_SOFT,
+                relief="flat",
+                bd=0,
+                anchor="w",
+                cursor="hand2",
+                font=("Microsoft YaHei UI"
+                      if sys.platform == "win32"
+                      else "Helvetica", 11, "bold"),
+            ).pack(fill="x")
+            tk.Label(
+                row,
+                text=str(candidate),
+                bg=DesktopApp.PANEL,
+                fg=DesktopApp.MUTED,
+                anchor="w",
+            ).pack(fill="x")
+    else:
+        tk.Label(
+            body,
+            text="还没有可用的配置文件，请先选择 config.json",
+            bg=DesktopApp.BG,
+            fg=DesktopApp.MUTED,
+            anchor="w",
+        ).pack(fill="x", pady=(10, 0))
+
+    footer = tk.Frame(root, bg=DesktopApp.BG, padx=28, pady=18)
+    footer.pack(fill="x")
+
+    def choose_file():
+        from tkinter import filedialog
+
+        picked = filedialog.askopenfilename(
+            parent=root,
+            title="选择 cloudgpu 配置文件",
+            filetypes=[
+                ("JSON", "*.json"),
+                ("All files", "*.*"),
+            ],
+        )
+        if picked:
+            selected.set(picked)
+
+    _RoundedButton(
+        footer,
+        "打开配置文件…",
+        choose_file,
+        tk,
+        "Microsoft YaHei UI" if sys.platform == "win32"
+        else "Helvetica",
+        accent=True,
+        panel=DesktopApp.PANEL,
+        line=DesktopApp.LINE,
+        text_color=DesktopApp.TEXT,
+        muted=DesktopApp.MUTED,
+        accent_color=DesktopApp.ACCENT,
+        width=150,
+    ).pack(side="left")
+    _RoundedButton(
+        footer,
+        "退出",
+        lambda: selected.set("__exit__"),
+        tk,
+        "Microsoft YaHei UI" if sys.platform == "win32"
+        else "Helvetica",
+        panel=DesktopApp.PANEL,
+        line=DesktopApp.LINE,
+        text_color=DesktopApp.TEXT,
+        muted=DesktopApp.MUTED,
+        accent_color=DesktopApp.ACCENT,
+        width=80,
+    ).pack(side="left", padx=(10, 0))
+
+    root.deiconify()
+    root.lift()
+    root.wait_variable(selected)
+    value = selected.get()
+    if not value or value == "__exit__":
+        return None
+    return Path(value)
 
 
 class _RoundedButton:
@@ -1114,6 +1302,8 @@ class DesktopApp:
         self.root = root
         self.service = service
         self.config_path = config_path
+        self.config_var = tk.StringVar(value=config_path)
+        self._config_epoch = 0
         self.tk = tk
         self.ttk = ttk
         self.after_id = None
@@ -1138,12 +1328,13 @@ class DesktopApp:
 
         root.title("cloudgpu 空闲监控")
         root.geometry(self.prefs.get("geometry", "1320x820"))
-        root.minsize(980, 680)
+        root.minsize(1100, 680)
         root.configure(bg=self.BG)
         root.option_add("*Font", (self.font, 10))
         self._setup_style()
 
         self._build_header()
+        self._build_menu()
         self.notebook = ttk.Notebook(root)
         self.notebook.pack(
             fill="both", expand=True, padx=12, pady=(0, 10)
@@ -1223,6 +1414,97 @@ class DesktopApp:
             accent_color=self.ACCENT,
         )
 
+    def _build_menu(self) -> None:
+        menubar = self.tk.Menu(self.root)
+        file_menu = self.tk.Menu(menubar, tearoff=0)
+        file_menu.add_command(
+            label="打开配置文件…", command=self.open_config
+        )
+        file_menu.add_command(
+            label="重新加载配置", command=self.reload_config
+        )
+        file_menu.add_separator()
+        file_menu.add_command(
+            label="退出", command=self.close
+        )
+        menubar.add_cascade(label="文件", menu=file_menu)
+        help_menu = self.tk.Menu(menubar, tearoff=0)
+        help_menu.add_command(
+            label="关于", command=self._show_about
+        )
+        menubar.add_cascade(label="帮助", menu=help_menu)
+        self.root.config(menu=menubar)
+
+    def _show_about(self) -> None:
+        from tkinter import messagebox
+
+        try:
+            from cloudgpu import __version__
+        except Exception:
+            __version__ = ""
+        messagebox.showinfo(
+            "关于 cloudgpu",
+            "cloudgpu 空闲监控\n"
+            + (f"版本 {__version__}\n" if __version__ else "")
+            + "只读监控，写操作必须显式 --execute",
+            parent=self.root,
+        )
+
+    def open_config(self) -> None:
+        from tkinter import filedialog
+
+        picked = filedialog.askopenfilename(
+            parent=self.root,
+            title="选择 cloudgpu 配置文件",
+            filetypes=[
+                ("JSON", "*.json"),
+                ("All files", "*.*"),
+            ],
+        )
+        if picked:
+            self.switch_config(picked)
+
+    def reload_config(self) -> None:
+        self.switch_config(self.config_path)
+
+    def switch_config(self, path) -> bool:
+        from tkinter import messagebox
+
+        target = Path(path).expanduser()
+        try:
+            config = load_config(target)
+        except ConfigError as exc:
+            messagebox.showerror(
+                "配置错误",
+                f"{target}\n\n{exc}",
+                parent=self.root,
+            )
+            return False
+        old = self.service
+        old.stop()
+        self._config_epoch += 1
+        while True:
+            try:
+                self.machine_results.get_nowait()
+            except queue.Empty:
+                break
+        self.service = DashboardService(config)
+        self.config_path = str(target)
+        self.config_var.set(str(target))
+        self._state = None
+        self._records = []
+        self._last_record_key = None
+        self._detail_lines = None
+        self.drawer_open = False
+        self._hide_drawer()
+        self.refresh_thread = None
+        self.machine_thread = None
+        self.service.start()
+        remember_config(target)
+        self.status.set("正在加载新配置…")
+        self.refresh()
+        return True
+
     def _build_header(self) -> None:
         header = self.tk.Frame(
             self.root, bg=self.PANEL, padx=16, pady=10
@@ -1243,7 +1525,7 @@ class DesktopApp:
         ).pack(fill="x")
         self.tk.Label(
             left,
-            text=self.config_path,
+            textvariable=self.config_var,
             bg=self.PANEL,
             fg=self.MUTED,
             font=(self.font, 9),
@@ -1334,8 +1616,7 @@ class DesktopApp:
             side="left", padx=(6, 14)
         )
 
-        row2 = self.tk.Frame(filters, bg=self.PANEL)
-        row2.pack(fill="x", pady=(6, 0))
+        row2 = row1
         self.tk.Label(
             row2, text="搜索", bg=self.PANEL, fg=self.MUTED
         ).pack(side="left")
@@ -1343,7 +1624,7 @@ class DesktopApp:
         search = self.tk.Entry(
             row2,
             textvariable=self.search_var,
-            width=24,
+            width=18,
             relief="flat",
             highlightthickness=1,
             highlightbackground=self.LINE,
@@ -1358,7 +1639,7 @@ class DesktopApp:
         price = self.tk.Entry(
             row2,
             textvariable=self.max_price_var,
-            width=8,
+            width=7,
             relief="flat",
             highlightthickness=1,
             highlightbackground=self.LINE,
@@ -1998,6 +2279,8 @@ class DesktopApp:
         ):
             return
         region, gpu_model = query
+        epoch = self._config_epoch
+        service = self.service
         self.machine_button.configure(
             state="disabled", text="查询中…"
         )
@@ -2006,13 +2289,13 @@ class DesktopApp:
             rows = None
             error = None
             try:
-                rows = self.service.autodl_machines(
+                rows = service.autodl_machines(
                     region, gpu_model, min_idle=0
                 )
             except Exception as exc:
                 error = exc
             self.machine_results.put(
-                (region, gpu_model, rows, error)
+                (epoch, region, gpu_model, rows, error)
             )
 
         self.machine_thread = threading.Thread(
@@ -2021,9 +2304,9 @@ class DesktopApp:
         self.machine_thread.start()
 
     def _machines_done(
-        self, region, gpu_model, offers, error
+        self, epoch, region, gpu_model, offers, error
     ) -> None:
-        if self.closed:
+        if self.closed or epoch != self._config_epoch:
             return
         self.machine_button.configure(
             text="查询机器明细", state="normal"
@@ -2232,9 +2515,10 @@ class DesktopApp:
                 key: int(self.tree.column(key, "width"))
                 for key, _, _ in _COLUMNS
             }
-            save_desktop_prefs(
-                {"geometry": geometry, "columns": widths}
-            )
+            prefs = load_desktop_prefs()
+            prefs["geometry"] = geometry
+            prefs["columns"] = widths
+            save_desktop_prefs(prefs)
         except Exception:
             pass
         self.service.stop()
@@ -2244,28 +2528,10 @@ class DesktopApp:
 def _config_path(value):
     if value:
         return Path(value).expanduser()
+    last = load_desktop_prefs().get("last_config")
+    if last:
+        return Path(last).expanduser()
     return Path.home() / ".cloudgpu" / "config.json"
-
-
-def _pick_config():
-    try:
-        import tkinter as tk
-        from tkinter import filedialog
-        root = tk.Tk()
-        root.withdraw()
-    except Exception:
-        return None
-    try:
-        selected = filedialog.askopenfilename(
-            title="选择 cloudgpu 配置文件",
-            filetypes=[
-                ("JSON", "*.json"),
-                ("All files", "*.*"),
-            ],
-        )
-    finally:
-        root.destroy()
-    return Path(selected) if selected else None
 
 
 if __name__ == "__main__":

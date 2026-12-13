@@ -558,6 +558,8 @@ class DesktopPrefsTests(unittest.TestCase):
             prefs = {
                 "geometry": "1200x700",
                 "columns": {"gpu": 220, "region": 90},
+                "last_config": "/tmp/a.json",
+                "recent_configs": ["/tmp/a.json", "/tmp/b.json"],
             }
             save_desktop_prefs(prefs, path)
             self.assertEqual(load_desktop_prefs(path), prefs)
@@ -589,14 +591,31 @@ class DesktopMainTests(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn("tkinter", err.getvalue())
 
-    def test_missing_config_no_picker(self):
+    def test_missing_config_opens_welcome(self):
         with patch(
-            "cloudgpu.desktop._pick_config", return_value=None
-        ):
+            "cloudgpu.desktop._welcome_choose",
+            return_value=None,
+        ), patch("tkinter.Tk") as tk_class:
             code = desktop_main(
                 ["--config", "/definitely/missing.json"]
             )
-        self.assertEqual(code, 2)
+        self.assertEqual(code, 0)
+        tk_class.return_value.destroy.assert_called_once()
+
+    def test_config_path_uses_last_config(self):
+        from cloudgpu.desktop import _config_path
+
+        with patch(
+            "cloudgpu.desktop.load_desktop_prefs",
+            return_value={"last_config": "/tmp/last.json"},
+        ):
+            self.assertEqual(
+                _config_path(None), Path("/tmp/last.json")
+            )
+        self.assertEqual(
+            _config_path("/tmp/given.json"),
+            Path("/tmp/given.json"),
+        )
 
     def test_cli_dispatch(self):
         with patch(

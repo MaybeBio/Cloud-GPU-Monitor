@@ -398,7 +398,13 @@ cloudgpu web --config ~/.cloudgpu/config.json --host 0.0.0.0 --allow-lan
 
 ### Windows 桌面
 
+双击 `cloudgpu-desktop.exe` 即可，不需要命令行。首次启动会显示配置选择页：选择任意 `config.json` 后进入主界面；之后启动会自动打开上次使用的配置文件。主界面“文件”菜单可以随时打开其他配置、重新加载或退出。
+
+开发时仍可直接运行：
+
 ```powershell
+cloudgpu desktop
+# 或指定配置
 cloudgpu desktop --config $env:USERPROFILE\.cloudgpu\config.json
 ```
 
@@ -411,7 +417,7 @@ cloudgpu desktop --config $env:USERPROFILE\.cloudgpu\config.json
 ```powershell
 pip install pyinstaller
 powershell -ExecutionPolicy Bypass -File scripts/build_windows.ps1
-dist\cloudgpu-desktop.exe --config $env:USERPROFILE\.cloudgpu\config.json
+dist\cloudgpu-desktop.exe
 ```
 
 ## 安全
