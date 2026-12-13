@@ -398,7 +398,18 @@ cloudgpu web --config ~/.cloudgpu/config.json --host 0.0.0.0 --allow-lan
 
 ### Windows 桌面
 
-双击 `cloudgpu-desktop.exe` 即可，不需要命令行。首次启动会显示配置选择页：选择任意 `config.json` 后进入主界面；之后启动会自动打开上次使用的配置文件。主界面“文件”菜单可以随时打开其他配置、重新加载或退出。
+**下载与安装**
+
+1. 从 GitHub Releases 下载 `cloudgpu-desktop.exe`，放到任意目录。
+2. 双击运行，不需要安装 Python，也不需要命令行。
+3. 如果自己打包，见下方“打包 exe”。
+
+**加载配置**
+
+1. 从仓库复制一份示例配置到本机，例如 `config.example.json` 或 `config.gpu.example.json`，按需修改 target 和平台 token 文件路径。
+2. token 文件放在 `%USERPROFILE%\.cloudgpu\`，例如 `autodl.token`、`gpushare.token`、`gongji.token`，并设为仅本人可读。
+3. 首次启动点“打开配置文件…”选择这份 JSON；之后启动会自动打开上次使用的配置。
+4. 主界面“文件”菜单可以随时打开其他配置、重新加载或退出。
 
 开发时仍可直接运行：
 
